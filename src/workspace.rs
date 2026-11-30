@@ -38,6 +38,7 @@ pub struct Workspace {
     error: String,
     paste: Option<Paste>,
     detail: Option<usize>,
+    bulk: Option<crate::bulk::Review>,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -51,6 +52,7 @@ impl Default for Workspace {
             error: String::new(),
             paste: None,
             detail: None,
+            bulk: None,
         };
         ws.refresh();
         ws
@@ -69,6 +71,7 @@ impl Workspace {
             book.rebuild();
         }
         self.detail = None;
+        self.bulk = None;
         self.error.clear();
         self.refresh();
     }
@@ -103,6 +106,7 @@ impl Workspace {
         self.filter = None;
         self.query.clear();
         self.detail = None;
+        self.bulk = None;
         self.error.clear();
         self.refresh();
         Ok(())
@@ -162,7 +166,7 @@ impl Workspace {
         });
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
+    pub fn show(&mut self, ui: &mut Ui, appliance: &mut crate::appliance::Appliance) {
         ui.horizontal(|ui| {
             ui.heading(RichText::new("Lease workspace").size(30.0));
             if self.books[self.network].demo {
@@ -176,6 +180,7 @@ impl Workspace {
                     self.query.clear();
                     self.filter = None;
                     self.detail = None;
+                    self.bulk = None;
                     self.paste = None;
                     self.error.clear();
                     self.refresh();
@@ -217,6 +222,16 @@ impl Workspace {
         }
         ui.add_space(14.0);
         ui.horizontal_wrapped(|ui| {
+            let book = &self.books[self.network];
+            if ui
+                .add_enabled(
+                    book.incoming.is_some() && book.existing.is_some(),
+                    egui::Button::new("Review batch…"),
+                )
+                .clicked()
+            {
+                self.bulk = Some(crate::bulk::Review::new(book, self.network));
+            }
             ui.heading("Lease review");
             ui.label(RichText::new(format!("{} rows", self.visible.len())).color(MUTED));
         });
@@ -281,6 +296,15 @@ impl Workspace {
                 self.refresh();
             }
         });
+        appliance.batch_status(ui);
+        if let Some(review) = &mut self.bulk
+            && let Some(decision) = review.show(ui.ctx(), appliance.batch_destination())
+        {
+            self.bulk = None;
+            if let crate::bulk::Decision::Apply(batch) = decision {
+                appliance.start_batch(ui.ctx().clone(), batch);
+            }
+        }
         ui.add_space(5.0);
         if self.visible.is_empty() {
             ui.label(if self.books[self.network].entries.is_empty() {
@@ -397,6 +421,7 @@ impl Workspace {
                 });
             if !keep {
                 self.detail = None;
+                self.bulk = None;
             }
         }
     }

@@ -17,8 +17,8 @@ Open **OPNsense**, enter the appliance HTTPS origin and GUI account, then select
 | Original operation | Native migration status |
 | --- | --- |
 | Direct GUI login, session cookies, static and dynamic reads | Implemented and exercised against an HTTP fixture. Appliance validation pending. |
-| Static lease CSV import, filtering, comparison and review export | Available for both VLANs. Appliance-format static and dynamic CSV exports are available. Bulk review selection parity is pending. |
-| Bulk add, update, skip, delete and forced delete selections | Pending with dry-run, duplicate checks, VLAN-specific conflict checks and per-row outcomes. |
+| Static lease CSV import, filtering, comparison and review export | Available for both VLANs. Appliance-format static and dynamic CSV exports are available. Open **Review batch** to select changes or run an offline preview. |
+| Bulk add, update, skip, delete and forced delete selections | Available in direct mode on both VLANs. Select or skip individual rows or groups. Secondary conflict deletions appear alongside the update that requires them. Live runs check the current VLAN snapshot, apply deletions before updates and additions, and refresh leases. The batch results record rejections, dependency skips, cancellations and uncertain outcomes. |
 | Dynamic to static reservation and updating a conflicting reservation | Implemented for direct OPNsense sessions on both VLANs. Select Move on a dynamic row, edit the hostname and IPv4 address, use conflict suggestions, or update the matching static reservation with IP, MAC, or both. Updating preserves the static hostname. Both lists refresh after submission or cancellation. Delegated server mode remains pending. |
 | API credential discovery, stored settings and OS keyring reuse, existing-cookie login | Pending. Preserve the deployed account and permission model. |
 | Firewall live stream, stop, filters and source health | Pending. Synthetic replay is available separately. |

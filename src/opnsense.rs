@@ -11,6 +11,18 @@ use std::{
 
 pub const NETWORKS: [&str; 2] = ["Grünes Netz", "BYOD"];
 
+#[derive(Debug)]
+pub enum WriteFailure {
+    Rejected(String),
+    Uncertain(String),
+}
+impl std::fmt::Display for WriteFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rejected(msg) | Self::Uncertain(msg) => f.write_str(msg),
+        }
+    }
+}
 #[derive(Clone)]
 pub struct Session {
     base: Url,
@@ -176,16 +188,25 @@ impl Session {
         }
         Ok(crate::conversion::Snapshot { managed, other })
     }
-    pub fn apply_reservation(&self, change: &crate::conversion::Change) -> Result<(), String> {
+    pub fn apply_reservation(
+        &self,
+        change: &crate::conversion::Change,
+    ) -> Result<(), WriteFailure> {
         let path = format!("/api/tfk/dhcp/{}", change.path);
         let response = self
             .request(reqwest::Method::POST, &path)
             .json(&change.body)
             .send()
-            .map_err(|_| "Write response unavailable. Refresh leases to verify the result.")?;
+            .map_err(|_| {
+                WriteFailure::Uncertain(
+                    "Write response unavailable. Refresh leases to verify the result.".into(),
+                )
+            })?;
         let status = response.status();
         let data: Value = response.json().map_err(|_| {
-            format!("Unrecognized write response (HTTP {status}). Refresh leases to verify.")
+            WriteFailure::Uncertain(format!(
+                "Unrecognized write response (HTTP {status}). Refresh leases to verify."
+            ))
         })?;
         let outcome = field(&data, &["result", "status"]);
         if status.is_success()
@@ -196,10 +217,18 @@ impl Session {
         {
             Ok(())
         } else {
-            Err(format!(
+            let msg = format!(
                 "Appliance response (HTTP {status}): {outcome} {}",
                 field(&data, &["message"])
-            ))
+            );
+            if matches!(
+                outcome,
+                "failed" | "validation_failed" | "find_lease_failed" | "error"
+            ) {
+                Err(WriteFailure::Rejected(msg))
+            } else {
+                Err(WriteFailure::Uncertain(msg))
+            }
         }
     }
     pub fn dynamic_leases(&self) -> Result<Vec<Dynamic>, String> {
@@ -486,6 +515,7 @@ mod tests {
             session
                 .apply_reservation(&update)
                 .unwrap_err()
+                .to_string()
                 .contains("find_lease_failed")
         );
         handle.join().unwrap();

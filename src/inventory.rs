@@ -127,7 +127,9 @@ impl Inventory {
             macs.entry(&row.mac).or_default().push(i);
             ips.entry(row.ip).or_default().push(i);
         }
-        let mut seen = HashSet::new();
+        let mut seen_names = HashSet::new();
+        let mut seen_macs = HashSet::new();
+        let mut seen_ips = HashSet::new();
         let mut used = HashSet::new();
         for row in incoming {
             let mut ids = Vec::new();
@@ -144,7 +146,15 @@ impl Inventory {
             ids.sort_unstable();
             ids.dedup();
             used.extend(ids.iter().copied());
-            let status = if !seen.insert(row) {
+            let repeated = seen_names.contains(&row.name)
+                || seen_macs.contains(&row.mac)
+                || seen_ips.contains(&row.ip);
+            if !repeated {
+                seen_names.insert(&row.name);
+                seen_macs.insert(&row.mac);
+                seen_ips.insert(&row.ip);
+            }
+            let status = if repeated {
                 Status::Duplicate
             } else if self.existing.is_none() {
                 Status::Incoming

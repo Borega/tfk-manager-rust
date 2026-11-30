@@ -1,0 +1,470 @@
+use crate::{
+    conversion::Change,
+    inventory::{Inventory, Lease, Status},
+    opnsense::NETWORKS,
+};
+use eframe::egui;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Clone, Debug)]
+pub enum Operation {
+    Delete(Lease),
+    Update { old: Lease, new: Lease },
+    Add(Lease),
+}
+impl Operation {
+    fn lease(&self) -> &Lease {
+        match self {
+            Self::Delete(row) | Self::Add(row) => row,
+            Self::Update { new, .. } => new,
+        }
+    }
+    fn verb(&self) -> &str {
+        match self {
+            Self::Delete(_) => "Delete",
+            Self::Update { .. } => "Update",
+            Self::Add(_) => "Add",
+        }
+    }
+    fn description(&self) -> String {
+        let row = self.lease();
+        match self {
+            Self::Update { old, .. } => format!(
+                "Update {} {} {} → {} {} {}",
+                old.name, old.ip, old.mac, row.name, row.ip, row.mac
+            ),
+            _ => format!("{} {} · {} · {}", self.verb(), row.name, row.ip, row.mac),
+        }
+    }
+    fn change(&self, network: usize) -> Change {
+        let iface = ["lan", "opt4"][network];
+        let row = self.lease();
+        let body = serde_json::json!({"if":iface,"ip":row.ip.to_string(),"mac":row.mac,"hostname":row.name});
+        let (path, body) = match self {
+            Self::Delete(_) => (
+                "del_static_lease",
+                serde_json::json!({"if":iface,"ip":row.ip.to_string(),"mac":row.mac}),
+            ),
+            Self::Update { old, .. } => {
+                let mut body = body;
+                body["oldmac"] = old.mac.clone().into();
+                ("update_static_lease", body)
+            }
+            Self::Add(_) => ("add_static_lease", body),
+        };
+        Change {
+            path,
+            body,
+            description: self.description(),
+        }
+    }
+}
+struct Choice {
+    op: Operation,
+    selected: bool,
+    blockers: Vec<Lease>,
+}
+
+pub struct Review {
+    network: usize,
+    choices: Vec<Choice>,
+    confirmed: bool,
+    dry_run: bool,
+    demo: bool,
+    baseline: Vec<Lease>,
+    pub message: String,
+}
+pub struct Batch {
+    pub network: usize,
+    pub operations: Vec<Operation>,
+}
+pub enum Decision {
+    Close,
+    Apply(Batch),
+}
+impl Review {
+    pub fn new(book: &Inventory, network: usize) -> Self {
+        let mut choices = Vec::new();
+        for entry in &book.entries {
+            let lease = entry.lease.clone();
+            let (op, selected, blockers) = match entry.status {
+                Status::Missing => (Operation::Delete(lease), false, vec![]),
+                Status::Added => (Operation::Add(lease), true, vec![]),
+                Status::Conflict => {
+                    let (old, secondary) = entry
+                        .existing
+                        .split_first()
+                        .expect("conflict has an existing lease");
+                    (
+                        Operation::Update {
+                            old: old.clone(),
+                            new: lease,
+                        },
+                        secondary.is_empty(),
+                        secondary.to_vec(),
+                    )
+                }
+                _ => continue,
+            };
+            choices.push(Choice {
+                op,
+                selected,
+                blockers,
+            });
+        }
+        Self {
+            network,
+            choices,
+            confirmed: false,
+            dry_run: true,
+            demo: book.demo,
+            baseline: book
+                .existing
+                .as_ref()
+                .map(|s| s.rows.clone())
+                .unwrap_or_default(),
+            message: String::new(),
+        }
+    }
+    fn batch(&self) -> Batch {
+        let mut deleted = HashSet::new();
+        let mut ops = Vec::new();
+        for choice in self.choices.iter().filter(|c| c.selected) {
+            let explicit = if let Operation::Delete(row) = &choice.op {
+                Some(row)
+            } else {
+                None
+            };
+            for row in explicit.into_iter().chain(choice.blockers.iter()) {
+                if deleted.insert(row.clone()) {
+                    ops.push(Operation::Delete(row.clone()));
+                }
+            }
+        }
+        for kind in ["Update", "Add"] {
+            ops.extend(
+                self.choices
+                    .iter()
+                    .filter(|c| c.selected && c.op.verb() == kind)
+                    .map(|c| c.op.clone()),
+            );
+        }
+        Batch {
+            network: self.network,
+            operations: ops,
+        }
+    }
+    pub fn show(&mut self, ctx: &egui::Context, live: Option<&str>) -> Option<Decision> {
+        let mut decision = None;
+        let mut open = true;
+        let title = format!("Review static changes · {}", NETWORKS[self.network]);
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(630.0)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for verb in ["Add", "Update", "Delete"] {
+                        let group = |c: &&Choice| c.op.verb() == verb && c.blockers.is_empty();
+                        let count = self.choices.iter().filter(group).count();
+                        let all = count > 0 && self.choices.iter().filter(group).all(|c| c.selected);
+                        let action = if all { "Clear" } else { "Select all" };
+                        if ui.add_enabled(count > 0, egui::Button::new(format!("{action} {verb}"))).clicked() {
+                            for choice in &mut self.choices {
+                                if choice.op.verb() == verb && choice.blockers.is_empty() {
+                                    choice.selected = !all;
+                                }
+                            }
+                            self.confirmed = false;
+                            self.message.clear();
+                        }
+                    }
+                });
+                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                    for choice in &mut self.choices {
+                        if ui.checkbox(&mut choice.selected, choice.op.description()).changed() {
+                            self.confirmed = false;
+                            self.message.clear();
+                        }
+                        for row in &choice.blockers {
+                            ui.colored_label(egui::Color32::LIGHT_RED, format!(
+                                "Selecting this update also deletes {} · {} · {}", row.name, row.ip, row.mac
+                            ));
+                        }
+                    }
+                });
+                if self.demo || live.is_none() {
+                    self.dry_run = true;
+                    self.confirmed = false;
+                }
+                ui.add_enabled_ui(!self.demo && live.is_some(), |ui| {
+                    if ui.checkbox(&mut self.dry_run, "Dry run").changed() {
+                        self.confirmed = false;
+                        self.message.clear();
+                    }
+                });
+                if !self.dry_run {
+                    ui.label(format!("Destination: {} · {}", live.unwrap_or_default(), NETWORKS[self.network]));
+                    ui.checkbox(&mut self.confirmed, "I confirm the selected changes");
+                }
+                if !self.message.is_empty() { ui.label(&self.message); }
+                let ready = self.choices.iter().any(|c| c.selected) && (self.dry_run || self.confirmed);
+                let label = if self.dry_run { "Run preview" } else { "Apply selected changes" };
+                if ui.add_enabled(ready, egui::Button::new(label)).clicked() {
+                    let batch = self.batch();
+                    match batch.validate(&self.baseline) {
+                        Err(e) => self.message = e,
+                        Ok(()) if self.dry_run => {
+                            let counts = ["Delete","Update","Add"].map(|v| batch.operations.iter().filter(|op|op.verb()==v).count());
+                            self.message = format!("Dry run complete: {} deletions, {} updates, {} additions. No requests sent.", counts[0], counts[1], counts[2]);
+                        }
+                        Ok(()) => decision = Some(Decision::Apply(batch)),
+                    }
+                }
+            });
+        if !open {
+            Some(Decision::Close)
+        } else {
+            decision
+        }
+    }
+}
+struct Reservations {
+    rows: HashSet<Lease>,
+    keys: std::collections::HashMap<String, usize>,
+}
+impl Reservations {
+    fn new(rows: &[Lease]) -> Self {
+        let mut state = Self {
+            rows: HashSet::new(),
+            keys: Default::default(),
+        };
+        for row in rows {
+            state.insert(row);
+        }
+        state
+    }
+    fn keys(row: &Lease) -> [String; 3] {
+        [
+            format!("name:{}", row.name.to_lowercase()),
+            format!("mac:{}", row.mac.to_ascii_uppercase().replace('-', ":")),
+            format!("ip:{}", row.ip),
+        ]
+    }
+    fn insert(&mut self, row: &Lease) {
+        if self.rows.insert(row.clone()) {
+            for key in Self::keys(row) {
+                *self.keys.entry(key).or_default() += 1;
+            }
+        }
+    }
+    fn check(&self, op: &Operation) -> Result<(), String> {
+        let old = match op {
+            Operation::Delete(row) | Operation::Update { old: row, .. } => Some(row),
+            Operation::Add(_) => None,
+        };
+        if let Some(old) = old {
+            if !self.rows.contains(old) {
+                return Err(format!(
+                    "Reservation changed: {} · {}. Refresh and review again.",
+                    old.name, old.ip
+                ));
+            }
+            let mac = Self::keys(old)[1].clone();
+            if self.keys.get(&mac) != Some(&1) {
+                return Err(format!("Multiple reservations use {}.", old.mac));
+            }
+        }
+        if matches!(op, Operation::Delete(_)) {
+            return Ok(());
+        }
+        let previous = old.map(Self::keys);
+        for key in Self::keys(op.lease()) {
+            let own = usize::from(previous.as_ref().is_some_and(|keys| keys.contains(&key)));
+            if self.keys.get(&key).copied().unwrap_or_default() > own {
+                return Err(format!(
+                    "{} conflicts with existing {key}.",
+                    op.lease().name
+                ));
+            }
+        }
+        Ok(())
+    }
+    fn record(&mut self, op: &Operation) {
+        if let Operation::Delete(old) | Operation::Update { old, .. } = op {
+            self.rows.remove(old);
+            for key in Self::keys(old) {
+                *self.keys.get_mut(&key).expect("checked reservation") -= 1;
+            }
+        }
+        if !matches!(op, Operation::Delete(_)) {
+            self.insert(op.lease());
+        }
+    }
+}
+impl Batch {
+    pub fn validate(&self, current: &[Lease]) -> Result<(), String> {
+        let mut state = Reservations::new(current);
+        for op in &self.operations {
+            state.check(op)?;
+            state.record(op);
+        }
+        Ok(())
+    }
+    pub fn execute(
+        &self,
+        current: &[Lease],
+        cancel: &AtomicBool,
+        mut send: impl FnMut(&Change) -> Result<(), crate::opnsense::WriteFailure>,
+    ) -> Vec<String> {
+        if let Err(e) = self.validate(current) {
+            return vec![format!("Precheck stopped batch: {e}")];
+        }
+        let mut state = Reservations::new(current);
+        let mut report = Vec::new();
+        for (i, op) in self.operations.iter().enumerate() {
+            if cancel.load(Ordering::Acquire) {
+                report.push(format!(
+                    "Cancelled before item {} of {}.",
+                    i + 1,
+                    self.operations.len()
+                ));
+                break;
+            }
+            if let Err(e) = state.check(op) {
+                report.push(format!("Skipped · {}: {e}", op.description()));
+                continue;
+            }
+            let change = op.change(self.network);
+            match send(&change) {
+                Ok(()) => {
+                    state.record(op);
+                    report.push(format!("OK · {}", change.description));
+                }
+                Err(crate::opnsense::WriteFailure::Rejected(e)) => {
+                    report.push(format!("Rejected · {}: {e}", change.description))
+                }
+                Err(crate::opnsense::WriteFailure::Uncertain(e)) => {
+                    report.push(format!(
+                        "Unconfirmed · {}: {e}. {} remaining operations skipped.",
+                        change.description,
+                        self.operations.len() - i - 1
+                    ));
+                    break;
+                }
+            }
+        }
+        report
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{inventory::Source, opnsense::WriteFailure};
+    fn lease(n: u8) -> Lease {
+        Lease {
+            name: format!("device-{n}"),
+            ip: [10, 0, 1, n].into(),
+            mac: format!("02:00:00:00:00:{n:02X}"),
+        }
+    }
+    fn review() -> (Review, Vec<Lease>) {
+        let first = lease(1);
+        let second = lease(2);
+        let third = lease(3);
+        let mut updated = first.clone();
+        updated.ip = second.ip;
+        let existing = vec![first, second, third];
+        let source = |rows| {
+            Some(Source {
+                label: "Fixture".into(),
+                rows,
+            })
+        };
+        let mut book = Inventory {
+            existing: source(existing.clone()),
+            incoming: source(vec![updated, lease(4)]),
+            ..Inventory::default()
+        };
+        book.rebuild();
+        (Review::new(&book, 1), existing)
+    }
+    #[test]
+    fn only_selected_conflicts_force_deletions_before_updates() {
+        let (mut review, existing) = review();
+        assert_eq!(review.batch().operations.len(), 1);
+        for c in &mut review.choices {
+            c.selected = true;
+        }
+        let batch = review.batch();
+        for network in 0..2 {
+            let paths: Vec<_> = batch
+                .operations
+                .iter()
+                .map(|op| {
+                    let change = op.change(network);
+                    assert_eq!(change.body["if"], ["lan", "opt4"][network]);
+                    if change.path == "del_static_lease" {
+                        assert!(change.body.get("hostname").is_none());
+                    }
+                    if change.path == "update_static_lease" {
+                        assert_eq!(change.body["oldmac"], lease(1).mac);
+                    }
+                    change.path
+                })
+                .collect();
+            assert_eq!(
+                paths,
+                [
+                    "del_static_lease",
+                    "del_static_lease",
+                    "update_static_lease",
+                    "add_static_lease"
+                ]
+            );
+        }
+        assert!(batch.validate(&existing).is_ok());
+    }
+    #[test]
+    fn failed_prerequisite_skips_dependent_update_but_independent_add_runs() {
+        let (mut review, existing) = review();
+        for c in &mut review.choices {
+            c.selected = !matches!(c.op, Operation::Delete(_));
+        }
+        let mut sent = Vec::new();
+        let log = review
+            .batch()
+            .execute(&existing, &AtomicBool::new(false), |change| {
+                sent.push(change.path);
+                if change.path == "del_static_lease" {
+                    Err(WriteFailure::Rejected("validation_failed".into()))
+                } else {
+                    Ok(())
+                }
+            });
+        assert_eq!(sent, ["del_static_lease", "add_static_lease"]);
+        assert!(log[1].starts_with("Skipped"));
+        assert!(log[2].starts_with("OK"));
+    }
+    #[test]
+    fn stale_snapshot_cancellation_and_unconfirmed_writes_stop_dispatch() {
+        let batch = Batch {
+            network: 0,
+            operations: vec![Operation::Delete(lease(1)), Operation::Add(lease(2))],
+        };
+        let cancel = AtomicBool::new(false);
+        let log = batch.execute(&[], &cancel, |_| panic!("stale snapshot sent a write"));
+        assert!(log[0].starts_with("Precheck"));
+        let log = batch.execute(&[lease(1)], &cancel, |_| {
+            Err(WriteFailure::Uncertain("timeout".into()))
+        });
+        assert_eq!(log.len(), 1);
+        let log = batch.execute(&[lease(1)], &cancel, |_| {
+            cancel.store(true, Ordering::Release);
+            Ok(())
+        });
+        assert!(log[1].starts_with("Cancelled"));
+    }
+}

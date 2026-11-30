@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod appliance;
+mod bulk;
 mod conversion;
 mod inventory;
 mod opnsense;
@@ -204,7 +205,7 @@ impl eframe::App for Desktop {
                     .inner_margin(22),
             )
             .show(ui, |ui| match self.page {
-                Page::Leases => self.workspace.show(ui),
+                Page::Leases => self.workspace.show(ui, &mut self.appliance),
                 Page::Appliance => self.appliance.show(ui),
                 Page::Firewall => self.firewall(ui),
                 Page::Activity => self.activity(ui),

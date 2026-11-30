@@ -5,6 +5,10 @@ use crate::{
 };
 use eframe::egui::{self, RichText, Ui};
 use egui_extras::{Column, TableBuilder};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -38,8 +42,62 @@ pub struct Appliance {
     draft: Option<Draft>,
     snapshot: Option<Snapshot>,
     activity: Vec<String>,
+    batch_cancel: Option<Arc<AtomicBool>>,
+    batch_log: String,
 }
 impl Appliance {
+    pub fn batch_destination(&self) -> Option<&str> {
+        self.session
+            .as_ref()
+            .filter(|_| self.pending.is_none() && self.draft.is_none())
+            .map(|_| self.address.as_str())
+    }
+    pub fn start_batch(&mut self, ctx: egui::Context, batch: crate::bulk::Batch) {
+        if self.batch_destination().is_none() {
+            return;
+        }
+        let session = self.session.clone().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.batch_cancel = Some(cancel.clone());
+        self.batch_log.clear();
+        self.run(ctx, "Applying selected static changes…", move || {
+            let before = session.reservation_snapshot()?;
+            let report = batch.execute(&before.managed[batch.network], &cancel, |change| {
+                session.apply_reservation(change)
+            });
+            Ok(Self::refresh_after(
+                &session,
+                format!("{} · {}", NETWORKS[batch.network], report.join("\n")),
+                true,
+            ))
+        });
+    }
+    pub fn batch_status(&self, ui: &mut Ui) {
+        if let Some(cancel) = &self.batch_cancel {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Applying batch and refreshing leases…");
+                if ui
+                    .add_enabled(
+                        !cancel.load(Ordering::Acquire),
+                        egui::Button::new("Cancel remaining"),
+                    )
+                    .clicked()
+                {
+                    cancel.store(true, Ordering::Release);
+                }
+            });
+        }
+        if !self.batch_log.is_empty() {
+            ui.collapsing("Last batch results", |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        ui.label(&self.batch_log);
+                    });
+            });
+        }
+    }
     fn run(
         &mut self,
         ctx: egui::Context,
@@ -122,6 +180,9 @@ impl Appliance {
                 msg
             }
         };
+        if self.batch_cancel.take().is_some() {
+            self.batch_log = self.message.clone();
+        }
     }
     fn refresh_after(session: &Session, message: String, published: bool) -> Reply {
         Reply::Refreshed {
@@ -242,7 +303,7 @@ impl Appliance {
                     };
                     match session.apply_reservation(&change) {
                         Ok(()) => Ok(Self::refresh_after(&session, change.description, true)),
-                        Err(e) => Ok(Self::refresh_after(&session, e, false)),
+                        Err(e) => Ok(Self::refresh_after(&session, e.to_string(), false)),
                     }
                 },
             );
