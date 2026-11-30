@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod appliance;
 mod inventory;
+mod opnsense;
 mod workspace;
 use egui::{Color32, RichText};
 use std::collections::VecDeque;
@@ -15,6 +17,7 @@ const TICK: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Appliance,
     Leases,
     Firewall,
     Activity,
@@ -26,6 +29,7 @@ fn address(id: usize) -> String {
 
 struct Desktop {
     page: Page,
+    appliance: appliance::Appliance,
     workspace: Workspace,
     logs: VecDeque<u64>,
     next_event: u64,
@@ -37,6 +41,7 @@ impl Default for Desktop {
     fn default() -> Self {
         Self {
             page: Page::Leases,
+            appliance: Default::default(),
             workspace: Workspace::default(),
             logs: VecDeque::with_capacity(LOG_LIMIT),
             next_event: 0,
@@ -127,6 +132,7 @@ impl Desktop {
 
 impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.appliance.poll(&mut self.workspace);
         if self.playing {
             if self.last_tick.elapsed() >= TICK {
                 self.append_batch();
@@ -166,6 +172,7 @@ impl eframe::App for Desktop {
                 ui.label(RichText::new("WORKSPACE").small().color(MUTED));
                 for (page, name) in [
                     (Page::Leases, "Lease management"),
+                    (Page::Appliance, "OPNsense"),
                     (Page::Firewall, "Firewall replay"),
                     (Page::Activity, "Replay analytics"),
                 ] {
@@ -197,6 +204,7 @@ impl eframe::App for Desktop {
             )
             .show(ui, |ui| match self.page {
                 Page::Leases => self.workspace.show(ui),
+                Page::Appliance => self.appliance.show(ui),
                 Page::Firewall => self.firewall(ui),
                 Page::Activity => self.activity(ui),
             });

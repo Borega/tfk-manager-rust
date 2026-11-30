@@ -57,6 +57,21 @@ impl Default for Workspace {
     }
 }
 impl Workspace {
+    pub fn set_appliance_snapshot(&mut self, rows: [Vec<Lease>; 2], address: &str) {
+        for (book, rows) in self.books.iter_mut().zip(rows) {
+            if book.demo {
+                *book = Inventory::default();
+            }
+            book.existing = Some(Source {
+                label: format!("OPNsense · {address}"),
+                rows,
+            });
+            book.rebuild();
+        }
+        self.detail = None;
+        self.error.clear();
+        self.refresh();
+    }
     fn refresh(&mut self) {
         let rows = &self.books[self.network].entries;
         let needle = self.query.trim().to_lowercase();
@@ -155,7 +170,7 @@ impl Workspace {
             }
         });
         ui.horizontal(|ui| {
-            for (i, label) in ["Static Gruen", "Static WLANBYOD"].iter().enumerate() {
+            for (i, label) in crate::opnsense::NETWORKS.iter().enumerate() {
                 if ui.selectable_label(self.network == i, *label).clicked() && self.network != i {
                     self.network = i;
                     self.query.clear();
