@@ -1,7 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod inventory;
+mod workspace;
+use egui::{Color32, RichText};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
+use workspace::{MINT, MUTED, PANEL, Workspace};
 
 use eframe::egui;
 
@@ -22,10 +26,7 @@ fn address(id: usize) -> String {
 
 struct Desktop {
     page: Page,
-    leases: Vec<String>,
-    matches: Vec<usize>,
-    query: String,
-    descending: bool,
+    workspace: Workspace,
     logs: VecDeque<u64>,
     next_event: u64,
     playing: bool,
@@ -36,12 +37,7 @@ impl Default for Desktop {
     fn default() -> Self {
         Self {
             page: Page::Leases,
-            leases: (0..LEASE_COUNT)
-                .map(|id| format!("device-{id:05}     {}     DHCP", address(id)))
-                .collect(),
-            matches: (0..LEASE_COUNT).collect(),
-            query: String::new(),
-            descending: false,
+            workspace: Workspace::default(),
             logs: VecDeque::with_capacity(LOG_LIMIT),
             next_event: 0,
             playing: false,
@@ -51,40 +47,6 @@ impl Default for Desktop {
 }
 
 impl Desktop {
-    fn leases(&mut self, ui: &mut egui::Ui) {
-        ui.heading("DHCP leases");
-        ui.horizontal(|ui| {
-            ui.label("Filter");
-            if ui.text_edit_singleline(&mut self.query).changed() {
-                let needle = self.query.trim().to_ascii_lowercase();
-                self.matches = self
-                    .leases
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| row.to_ascii_lowercase().contains(&needle))
-                    .map(|(index, _)| index)
-                    .collect();
-            }
-            ui.checkbox(&mut self.descending, "Descending IP");
-        });
-        ui.label(format!("{} matching leases", self.matches.len()));
-        egui::ScrollArea::vertical().id_salt("leases").show_rows(
-            ui,
-            20.0,
-            self.matches.len(),
-            |ui, range| {
-                for index in range {
-                    let position = if self.descending {
-                        self.matches.len() - 1 - index
-                    } else {
-                        index
-                    };
-                    ui.monospace(&self.leases[self.matches[position]]);
-                }
-            },
-        );
-    }
-
     fn replay_controls(&mut self, ui: &mut egui::Ui) {
         let label = if self.playing {
             "Pause replay"
@@ -105,25 +67,42 @@ impl Desktop {
     fn firewall(&mut self, ui: &mut egui::Ui) {
         ui.heading("Firewall log");
         self.replay_controls(ui);
-        egui::ScrollArea::vertical().id_salt("firewall").show_rows(
-            ui,
-            20.0,
-            self.logs.len(),
-            |ui, range| {
-                for index in range {
-                    let event = self.logs[self.logs.len() - 1 - index];
-                    let source = address((event % LEASE_COUNT as u64) as usize);
-                    let action = if event.is_multiple_of(5) {
-                        "BLOCK"
-                    } else {
-                        "PASS "
-                    };
-                    ui.monospace(format!("{event:08}    {action}    {source}"));
+        if self.logs.is_empty() {
+            ui.label("Start replay to inspect synthetic firewall events.");
+            return;
+        }
+        use egui_extras::{Column, TableBuilder};
+        TableBuilder::new(ui)
+            .striped(true)
+            .column(Column::initial(100.0))
+            .column(Column::initial(100.0))
+            .column(Column::remainder())
+            .header(28.0, |mut row| {
+                for title in ["Event", "Action", "Source IP"] {
+                    row.col(|ui| {
+                        ui.strong(title);
+                    });
                 }
-            },
-        );
+            })
+            .body(|body| {
+                body.rows(25.0, self.logs.len(), |mut row| {
+                    let event = self.logs[self.logs.len() - 1 - row.index()];
+                    row.col(|ui| {
+                        ui.monospace(format!("{event:08}"));
+                    });
+                    row.col(|ui| {
+                        if event.is_multiple_of(5) {
+                            ui.colored_label(Color32::LIGHT_RED, "Block");
+                        } else {
+                            ui.colored_label(MINT, "Pass");
+                        }
+                    });
+                    row.col(|ui| {
+                        ui.monospace(address((event % LEASE_COUNT as u64) as usize));
+                    });
+                })
+            });
     }
-
     fn activity(&mut self, ui: &mut egui::Ui) {
         ui.heading("Firewall activity");
         self.replay_controls(ui);
@@ -156,26 +135,95 @@ impl eframe::App for Desktop {
             ui.ctx()
                 .request_repaint_after(TICK.saturating_sub(self.last_tick.elapsed()));
         }
-        ui.label("TFK Manager  /  Synthetic data");
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.page, Page::Leases, "Leases");
-            ui.selectable_value(&mut self.page, Page::Firewall, "Firewall");
-            ui.selectable_value(&mut self.page, Page::Activity, "Activity");
-        });
-        ui.separator();
-        match self.page {
-            Page::Leases => self.leases(ui),
-            Page::Firewall => self.firewall(ui),
-            Page::Activity => self.activity(ui),
-        }
+        egui::Panel::left("navigation")
+            .exact_size(170.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(16, 33, 38))
+                    .inner_margin(16),
+            )
+            .show(ui, |ui| {
+                ui.add_space(7.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(29.0, 29.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 7, MINT);
+                    for (i, h) in [9.0, 16.0, 12.0].into_iter().enumerate() {
+                        let base = rect.left_bottom() + egui::vec2(6.0 + i as f32 * 6.0, -6.0);
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(
+                                base - egui::vec2(0.0, h),
+                                egui::vec2(4.0, h),
+                            ),
+                            1,
+                            PANEL,
+                        );
+                    }
+                    ui.label(RichText::new("TFK Manager").size(17.0).strong());
+                });
+                ui.add_space(32.0);
+                ui.label(RichText::new("WORKSPACE").small().color(MUTED));
+                for (page, name) in [
+                    (Page::Leases, "Lease management"),
+                    (Page::Firewall, "Firewall replay"),
+                    (Page::Activity, "Replay analytics"),
+                ] {
+                    let active = self.page == page;
+                    let button = egui::Button::new(RichText::new(name).color(if active {
+                        MINT
+                    } else {
+                        MUTED
+                    }))
+                    .fill(if active {
+                        Color32::from_rgb(31, 67, 65)
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .min_size(egui::vec2(ui.available_width(), 34.0));
+                    if ui.add(button).clicked() {
+                        self.page = page;
+                    }
+                }
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.label(RichText::new("Local workspace").color(MUTED));
+                });
+            });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(13, 25, 30))
+                    .inner_margin(22),
+            )
+            .show(ui, |ui| match self.page {
+                Page::Leases => self.workspace.show(ui),
+                Page::Firewall => self.firewall(ui),
+                Page::Activity => self.activity(ui),
+            });
     }
 }
 
 fn main() -> eframe::Result {
     eframe::run_native(
         "TFK Manager Native",
-        eframe::NativeOptions::default(),
-        Box::new(|_| Ok(Box::<Desktop>::default())),
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1120.0, 740.0])
+                .with_min_inner_size([830.0, 570.0]),
+            ..Default::default()
+        },
+        Box::new(|cc| {
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
+            cc.egui_ctx.global_style_mut(|s| {
+                s.spacing.item_spacing = egui::vec2(9.0, 7.0);
+                s.spacing.button_padding = egui::vec2(10.0, 5.0);
+                s.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(218, 231, 233);
+                s.visuals.hyperlink_color = MINT;
+                s.visuals.selection.bg_fill = Color32::from_rgb(36, 80, 74);
+                s.visuals.faint_bg_color = Color32::from_rgb(21, 38, 44);
+            });
+            Ok(Box::<Desktop>::default())
+        }),
     )
 }
 

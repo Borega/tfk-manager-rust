@@ -1,0 +1,406 @@
+use crate::inventory::{Inventory, Lease, Source, Status, parse};
+use eframe::egui::{self, Color32, RichText, Ui};
+use egui_extras::{Column, TableBuilder};
+use std::fs;
+
+pub const MINT: Color32 = Color32::from_rgb(113, 221, 193);
+pub const MUTED: Color32 = Color32::from_rgb(167, 187, 190);
+pub const PANEL: Color32 = Color32::from_rgb(24, 43, 48);
+
+pub fn card() -> egui::Frame {
+    egui::Frame::new()
+        .fill(PANEL)
+        .corner_radius(10)
+        .inner_margin(14)
+}
+fn tint(s: Status) -> Color32 {
+    match s {
+        Status::Conflict | Status::Duplicate => Color32::from_rgb(255, 192, 113),
+        Status::Added | Status::Incoming => MINT,
+        Status::Missing => Color32::from_rgb(235, 159, 159),
+        _ => MUTED,
+    }
+}
+
+struct Paste {
+    incoming: bool,
+    text: String,
+    error: String,
+}
+
+pub struct Workspace {
+    books: [Inventory; 2],
+    network: usize,
+    query: String,
+    filter: Option<Status>,
+    descending: bool,
+    visible: Vec<usize>,
+    error: String,
+    paste: Option<Paste>,
+    detail: Option<usize>,
+}
+impl Default for Workspace {
+    fn default() -> Self {
+        let mut ws = Self {
+            books: [Inventory::sample(), Inventory::default()],
+            network: 0,
+            query: String::new(),
+            filter: None,
+            descending: false,
+            visible: Vec::new(),
+            error: String::new(),
+            paste: None,
+            detail: None,
+        };
+        ws.refresh();
+        ws
+    }
+}
+impl Workspace {
+    fn refresh(&mut self) {
+        let rows = &self.books[self.network].entries;
+        let needle = self.query.trim().to_lowercase();
+        self.visible = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| self.filter.is_none_or(|s| s == r.status) && r.matches(&needle))
+            .map(|(i, _)| i)
+            .collect();
+        self.visible.sort_by_key(|&i| rows[i].lease.ip);
+        if self.descending {
+            self.visible.reverse();
+        }
+    }
+
+    fn import(&mut self, incoming: bool, label: String, text: &str) -> Result<(), String> {
+        let rows = parse(text)?;
+        let book = &mut self.books[self.network];
+        if book.demo {
+            *book = Inventory::default();
+        }
+        let source = Some(Source { label, rows });
+        if incoming {
+            book.incoming = source;
+        } else {
+            book.existing = source;
+        }
+        book.rebuild();
+        self.filter = None;
+        self.query.clear();
+        self.detail = None;
+        self.error.clear();
+        self.refresh();
+        Ok(())
+    }
+
+    fn source(&mut self, ui: &mut Ui, incoming: bool) {
+        let book = &self.books[self.network];
+        let source = if incoming {
+            &book.incoming
+        } else {
+            &book.existing
+        };
+        let caption = source
+            .as_ref()
+            .map(|s| format!("{}  ·  {} leases", s.label, s.rows.len()))
+            .unwrap_or_else(|| "Awaiting CSV".into());
+        card().show(ui, |ui| {
+            ui.set_min_width((ui.available_width() - 2.0).max(0.0));
+            ui.label(
+                RichText::new(if incoming {
+                    "Incoming inventory"
+                } else {
+                    "Existing export"
+                })
+                .strong()
+                .size(16.0),
+            );
+
+            ui.add(egui::Label::new(RichText::new(caption).color(MUTED)).truncate());
+            ui.add_space(5.0);
+            ui.horizontal(|ui| {
+                if ui.button("Open CSV…").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Lease CSV", &["csv", "txt"])
+                        .pick_file()
+                {
+                    let label = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    let result = fs::read_to_string(path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|text| self.import(incoming, label, &text));
+                    if let Err(e) = result {
+                        self.error = e;
+                    }
+                }
+                if ui.button("Paste…").clicked() {
+                    self.paste = Some(Paste {
+                        incoming,
+                        text: String::new(),
+                        error: String::new(),
+                    });
+                }
+            });
+        });
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.heading(RichText::new("Lease workspace").size(30.0));
+            if self.books[self.network].demo {
+                ui.label(RichText::new("Sample data").color(MINT));
+            }
+        });
+        ui.horizontal(|ui| {
+            for (i, label) in ["Static Gruen", "Static WLANBYOD"].iter().enumerate() {
+                if ui.selectable_label(self.network == i, *label).clicked() && self.network != i {
+                    self.network = i;
+                    self.query.clear();
+                    self.filter = None;
+                    self.detail = None;
+                    self.paste = None;
+                    self.error.clear();
+                    self.refresh();
+                }
+            }
+        });
+        ui.add_space(9.0);
+        ui.columns(2, |cols| {
+            self.source(&mut cols[0], true);
+            self.source(&mut cols[1], false);
+        });
+        let mut selected = None;
+        ui.horizontal_wrapped(|ui| {
+            for &(status, count) in &self.books[self.network].summary {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(format!("{count}  {}", status.label()))
+                                .color(tint(status)),
+                        )
+                        .selected(self.filter == Some(status)),
+                    )
+                    .clicked()
+                {
+                    selected = Some(status);
+                }
+            }
+        });
+        if let Some(status) = selected {
+            self.filter = if self.filter == Some(status) {
+                None
+            } else {
+                Some(status)
+            };
+            self.refresh();
+        }
+        if !self.error.is_empty() {
+            ui.colored_label(Color32::LIGHT_RED, &self.error);
+        }
+        ui.add_space(14.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Lease review");
+            ui.label(RichText::new(format!("{} rows", self.visible.len())).color(MUTED));
+        });
+        ui.horizontal_wrapped(|ui| {
+            let changed = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .desired_width(220.0)
+                        .hint_text("Search name, IP or MAC"),
+                )
+                .changed();
+            let previous = self.filter;
+            egui::ComboBox::from_id_salt("status")
+                .selected_text(self.filter.map_or("All statuses", Status::label))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.filter, None, "All statuses");
+                    for s in [
+                        Status::Added,
+                        Status::Conflict,
+                        Status::Duplicate,
+                        Status::Same,
+                        Status::Missing,
+                        Status::Incoming,
+                        Status::Existing,
+                    ] {
+                        ui.selectable_value(&mut self.filter, Some(s), s.label());
+                    }
+                });
+            if ui
+                .add_enabled(
+                    !self.visible.is_empty(),
+                    egui::Button::new("Export review…"),
+                )
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("lease-review.csv")
+                    .add_filter("CSV", &["csv"])
+                    .save_file()
+            {
+                let mut writer = csv::WriterBuilder::new()
+                    .delimiter(b';')
+                    .from_writer(Vec::new());
+                let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+                    writer.write_record(["Name", "IP", "MAC", "Status"])?;
+                    for &index in &self.visible {
+                        let entry = &self.books[self.network].entries[index];
+                        writer.write_record([
+                            entry.lease.name.as_str(),
+                            &entry.lease.ip.to_string(),
+                            &entry.lease.mac,
+                            entry.status.label(),
+                        ])?;
+                    }
+                    fs::write(path, writer.into_inner()?)?;
+                    Ok(())
+                })();
+                if let Err(e) = result {
+                    self.error = format!("Export failed: {e}");
+                }
+            }
+            if changed || previous != self.filter {
+                self.refresh();
+            }
+        });
+        ui.add_space(5.0);
+        if self.visible.is_empty() {
+            ui.label(if self.books[self.network].entries.is_empty() {
+                "Open or paste a lease CSV to start review."
+            } else {
+                "No leases match these filters."
+            });
+        } else {
+            let mut flip = false;
+            TableBuilder::new(ui)
+                .striped(true)
+                .resizable(true)
+                .column(Column::remainder().at_least(100.0).clip(true))
+                .column(Column::initial(130.0))
+                .column(Column::initial(160.0))
+                .column(Column::initial(100.0))
+                .header(30.0, |mut row| {
+                    row.col(|ui| {
+                        ui.strong("Device");
+                    });
+                    row.col(|ui| {
+                        flip = ui
+                            .button(if self.descending {
+                                "IP descending"
+                            } else {
+                                "IP ascending"
+                            })
+                            .clicked();
+                    });
+                    row.col(|ui| {
+                        ui.strong("MAC address");
+                    });
+                    row.col(|ui| {
+                        ui.strong("Status");
+                    });
+                })
+                .body(|body| {
+                    body.rows(27.0, self.visible.len(), |mut row| {
+                        let index = self.visible[row.index()];
+                        let entry = &self.books[self.network].entries[index];
+                        row.col(|ui| {
+                            if ui.link(&entry.lease.name).clicked() {
+                                self.detail = Some(index);
+                            }
+                        });
+                        row.col(|ui| {
+                            ui.monospace(entry.lease.ip.to_string());
+                        });
+                        row.col(|ui| {
+                            ui.monospace(&entry.lease.mac);
+                        });
+                        row.col(|ui| {
+                            ui.colored_label(tint(entry.status), entry.status.label());
+                        });
+                    })
+                });
+            if flip {
+                self.descending = !self.descending;
+                self.visible.reverse();
+            }
+        }
+        let ctx = ui.ctx().clone();
+        if let Some(mut paste) = self.paste.take() {
+            let mut keep = true;
+            let done = egui::Window::new(if paste.incoming {
+                "Paste incoming inventory"
+            } else {
+                "Paste existing export"
+            })
+            .open(&mut keep)
+            .show(&ctx, |ui| {
+                ui.label("Semicolon-separated CSV with Name, IP and MAC columns.");
+                ui.add(
+                    egui::TextEdit::multiline(&mut paste.text)
+                        .desired_rows(9)
+                        .desired_width(450.0),
+                );
+                if !paste.error.is_empty() {
+                    ui.colored_label(Color32::LIGHT_RED, &paste.error);
+                }
+                if ui.button("Import rows").clicked() {
+                    match self.import(paste.incoming, "Pasted CSV".into(), &paste.text) {
+                        Ok(()) => return true,
+                        Err(e) => paste.error = e,
+                    }
+                }
+                false
+            })
+            .and_then(|r| r.inner)
+            .unwrap_or(false);
+            if keep && !done {
+                self.paste = Some(paste);
+            }
+        }
+        if let Some(index) = self.detail {
+            let entry = &self.books[self.network].entries[index];
+            let mut keep = true;
+            egui::Window::new("Lease details")
+                .open(&mut keep)
+                .show(&ctx, |ui| {
+                    let display = |ui: &mut Ui, lease: &Lease| {
+                        ui.strong(&lease.name);
+                        ui.monospace(format!("{}   {}", lease.ip, lease.mac));
+                    };
+                    ui.colored_label(tint(entry.status), entry.status.label());
+                    display(ui, &entry.lease);
+                    if !entry.existing.is_empty() {
+                        ui.separator();
+                        ui.label("Matching records in existing export");
+                        for lease in &entry.existing {
+                            display(ui, lease);
+                        }
+                    }
+                });
+            if !keep {
+                self.detail = None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn imports_replace_samples_atomically_and_networks_stay_independent() {
+        let mut ws = Workspace::default();
+        let data = "Name;MAC;IP\nLibrary;00:11:22:33:44:55;10.0.0.1";
+        ws.import(true, "Inventory".into(), data).unwrap();
+        assert_eq!(ws.visible.len(), 1);
+        assert_eq!(ws.books[0].entries[0].status, Status::Incoming);
+        assert!(ws.import(false, "Invalid".into(), "X;Y").is_err());
+        assert!(ws.books[0].existing.is_none());
+        ws.import(false, "Export".into(), data).unwrap();
+        assert_eq!(ws.books[0].entries[0].status, Status::Same);
+        assert!(ws.books[1].entries.is_empty());
+    }
+}
