@@ -133,10 +133,10 @@ impl Session {
         Ok(Self { base, client, csrf })
     }
 
-    fn get(&self, path: &str) -> Result<Value, String> {
+    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::blocking::RequestBuilder {
         let mut request = self
             .client
-            .get(self.base.join(path).unwrap())
+            .request(method, self.base.join(path).unwrap())
             .header("Accept", "application/json")
             .header("X-Requested-With", "XMLHttpRequest")
             .header("Origin", self.base.origin().ascii_serialization())
@@ -148,6 +148,10 @@ impl Session {
             request = request.header("X-CSRFToken", token);
         }
         request
+    }
+    fn get(&self, path: &str) -> Result<Value, String> {
+        let request = self.request(reqwest::Method::GET, path);
+        request
             .send()
             .and_then(|r| r.error_for_status())
             .map_err(error)?
@@ -155,8 +159,48 @@ impl Session {
             .map_err(|_| "Expected lease data. Check session and account permissions.".into())
     }
 
-    pub fn static_leases(&self) -> Result<[Vec<Lease>; 2], String> {
-        parse_static(&self.get("/api/tfk/dhcp/static_leases")?)
+    pub fn reservation_snapshot(&self) -> Result<crate::conversion::Snapshot, String> {
+        let data = self.get("/api/tfk/dhcp/static_leases")?;
+        let managed = parse_static(&data)?;
+        let mut other = Vec::new();
+        let mut seen = HashSet::new();
+        let root = data.get("rows").unwrap_or(&data);
+        for (key, bucket) in root.as_object().ok_or("Missing interface buckets.")? {
+            if !matches!(key.as_str(), "lan" | "Gruen" | "opt4" | "WLANBYOD") {
+                collect_static(
+                    bucket.get("leases").unwrap_or(bucket),
+                    &mut other,
+                    &mut seen,
+                )?;
+            }
+        }
+        Ok(crate::conversion::Snapshot { managed, other })
+    }
+    pub fn apply_reservation(&self, change: &crate::conversion::Change) -> Result<(), String> {
+        let path = format!("/api/tfk/dhcp/{}", change.path);
+        let response = self
+            .request(reqwest::Method::POST, &path)
+            .json(&change.body)
+            .send()
+            .map_err(|_| "Write response unavailable. Refresh leases to verify the result.")?;
+        let status = response.status();
+        let data: Value = response.json().map_err(|_| {
+            format!("Unrecognized write response (HTTP {status}). Refresh leases to verify.")
+        })?;
+        let outcome = field(&data, &["result", "status"]);
+        if status.is_success()
+            && matches!(
+                outcome.to_ascii_lowercase().as_str(),
+                "ok" | "success" | "saved" | "done"
+            )
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "Appliance response (HTTP {status}): {outcome} {}",
+                field(&data, &["message"])
+            ))
+        }
     }
     pub fn dynamic_leases(&self) -> Result<Vec<Dynamic>, String> {
         parse_dynamic(&self.get("/api/tfk/dhcp/dynamic_leases")?)
@@ -304,7 +348,7 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
-            for step in 0..6 {
+            for step in 0..8 {
                 let (mut sock, _) = server.accept().unwrap();
                 let mut reader = BufReader::new(&sock);
                 let mut line = String::new();
@@ -375,7 +419,7 @@ mod tests {
                             r#"{"lan":{"name":"Gruen","leases":{"0":{"hostname":"Desk","ip":"10.0.0.1","mac":"00:11:22:33:44:55"}}},"opt4":{"name":"WLANBYOD","leases":{}}}"#,
                         )
                     }
-                    _ => {
+                    5 => {
                         assert!(line.starts_with("GET /api/tfk/dhcp/dynamic_leases "));
                         (
                             "200 OK",
@@ -383,17 +427,67 @@ mod tests {
                             r#"{"rows":[{"iface":"WLANBYOD","ip":"10.7.0.1","mac":"00:11:22:33:44:56","online":"1"}]}"#,
                         )
                     }
+                    _ => {
+                        let op = if step == 6 {
+                            "add_static_lease"
+                        } else {
+                            "update_static_lease"
+                        };
+                        assert!(line.starts_with(&format!("POST /api/tfk/dhcp/{op} ")));
+                        assert!(
+                            headers.contains("session=fixture")
+                                && headers.contains("x-csrftoken: dashboard-token")
+                        );
+                        let length = headers
+                            .lines()
+                            .find_map(|s| s.strip_prefix("content-length: "))
+                            .unwrap()
+                            .parse()
+                            .unwrap();
+                        let mut bytes = vec![0; length];
+                        reader.read_exact(&mut bytes).unwrap();
+                        let p: Value = serde_json::from_slice(&bytes).unwrap();
+                        assert_eq!(p["if"], "opt4");
+                        assert_eq!(p["hostname"], "Tablet");
+                        if step == 6 {
+                            assert!(p.get("oldmac").is_none());
+                            ("200 OK", "", r#"{"result":"ok"}"#)
+                        } else {
+                            assert_eq!(p["oldmac"], "02:00:00:00:00:11");
+                            ("200 OK", "", r#"{"status":"find_lease_failed"}"#)
+                        }
+                    }
                 };
                 write!(sock,"HTTP/1.1 {status}\r\n{extra}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
             }
         });
         let session = Session::login(&base, "test", "fixture", None).unwrap();
-        let [green, byod] = session.static_leases().unwrap();
+        let [green, byod] = session.reservation_snapshot().unwrap().managed;
         assert_eq!(green[0].name, "Desk");
         assert!(byod.is_empty());
         let dynamic = session.dynamic_leases().unwrap();
         assert_eq!(dynamic[0].iface, "BYOD");
         assert!(dynamic[0].online);
+        use crate::conversion::{self, Action, Draft, Snapshot};
+        let mut draft = Draft::from_dynamic(&dynamic[0]).unwrap();
+        draft.name = "Tablet".into();
+        let mut snapshot = Snapshot {
+            managed: [green, byod],
+            other: Vec::new(),
+        };
+        session
+            .apply_reservation(&conversion::prepare(&draft, &Action::Add, &snapshot).unwrap())
+            .unwrap();
+        let mut old = draft.lease().unwrap();
+        old.mac = "02:00:00:00:00:11".into();
+        snapshot.managed[1].push(old.clone());
+        let update = conversion::prepare(&draft, &Action::Update(old), &snapshot).unwrap();
+        assert!(
+            session
+                .apply_reservation(&update)
+                .unwrap_err()
+                .contains("find_lease_failed")
+        );
         handle.join().unwrap();
     }
     #[test]

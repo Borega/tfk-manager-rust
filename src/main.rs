@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod appliance;
+mod conversion;
 mod inventory;
 mod opnsense;
 mod workspace;
