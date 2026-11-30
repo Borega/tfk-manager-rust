@@ -23,6 +23,7 @@ enum Page {
     Firewall,
     Activity,
     History,
+    Settings,
 }
 
 struct Desktop {
@@ -52,7 +53,11 @@ impl eframe::App for Desktop {
             self.startup = false;
             self.appliance.restore(ui.ctx().clone());
         }
-        if self.appliance.session().is_none() {
+        if std::mem::take(&mut self.appliance.open_settings) {
+            self.page = Page::Settings;
+        }
+        if std::mem::take(&mut self.appliance.session_changed) || self.appliance.session().is_none()
+        {
             self.firewall.reset();
         }
         self.firewall.poll(ui.ctx());
@@ -92,6 +97,7 @@ impl eframe::App for Desktop {
                     (Page::Firewall, "Firewall log"),
                     (Page::Activity, "Network activity"),
                     (Page::History, "Run history"),
+                    (Page::Settings, "Settings"),
                 ] {
                     let active = self.page == page;
                     let button = egui::Button::new(RichText::new(name).color(if active {
@@ -135,6 +141,7 @@ impl eframe::App for Desktop {
                     self.firewall.show(ui, self.appliance.session(), true);
                 }
                 Page::History => self.appliance.history_ui(ui),
+                Page::Settings => self.appliance.settings(ui),
             });
     }
 }

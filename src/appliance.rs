@@ -37,6 +37,10 @@ enum Reply {
 
 #[derive(Default)]
 pub struct Appliance {
+    active_address: String,
+    active_user: String,
+    pub open_settings: bool,
+    pub session_changed: bool,
     address: String,
     user: String,
     password: String,
@@ -278,13 +282,15 @@ impl Appliance {
                 .map(Backend::Direct)
                 .map(Self::connected)
             });
+        } else {
+            self.open_settings = true;
         }
     }
     pub fn batch_destination(&self) -> Option<&str> {
         self.session
             .as_ref()
             .filter(|s| s.writable() && self.pending.is_none() && self.draft.is_none())
-            .map(|_| self.address.as_str())
+            .map(|_| self.active_address.as_str())
     }
     pub fn start_batch(&mut self, ctx: egui::Context, batch: crate::bulk::Batch) {
         if self.batch_destination().is_none() {
@@ -388,7 +394,7 @@ impl Appliance {
                 }
                 match snapshot {
                     Ok(s) => {
-                        workspace.set_appliance_snapshot(s.managed.clone(), &self.address);
+                        workspace.set_appliance_snapshot(s.managed.clone(), &self.active_address);
                         self.snapshot = Some(s);
                     }
                     Err(e) => {
@@ -403,6 +409,14 @@ impl Appliance {
                 message
             }
             Ok(Reply::Connected(session, static_rows, dynamic)) => {
+                self.active_address = self.address.clone();
+                self.active_user = self.user.clone();
+                self.session_changed = true;
+                self.dynamic.clear();
+                self.snapshot = None;
+                self.analytics = None;
+                self.draft = None;
+                workspace.clear_live_snapshot();
                 self.session = Some(session);
                 self.last_update = Some(std::time::Instant::now());
                 let mut summary = vec!["Connected to OPNsense".to_owned()];
@@ -413,7 +427,7 @@ impl Appliance {
                             s.managed[0].len(),
                             s.managed[1].len()
                         ));
-                        workspace.set_appliance_snapshot(s.managed.clone(), &self.address);
+                        workspace.set_appliance_snapshot(s.managed.clone(), &self.active_address);
                         self.snapshot = Some(s);
                     }
                     Err(e) => summary.push(format!("Static leases: {e}")),
@@ -435,7 +449,7 @@ impl Appliance {
                     rows[0].len(),
                     rows[1].len()
                 );
-                workspace.set_appliance_snapshot(rows, &self.address);
+                workspace.set_appliance_snapshot(rows, &self.active_address);
                 msg
             }
             Ok(Reply::Dynamic(rows)) => {
@@ -601,35 +615,13 @@ impl Appliance {
             });
         }
     }
-    pub fn show(&mut self, ui: &mut Ui) {
-        ui.heading(RichText::new("OPNsense").size(30.0));
+    pub fn settings(&mut self, ui: &mut Ui) {
+        ui.heading(RichText::new("Settings").size(30.0));
         ui.add_space(8.0);
-        card().show(ui, |ui| {
-            if let Some(session) = self.session.clone() {
-                ui.strong(&self.address);ui.checkbox(&mut self.auto_refresh,"Refresh leases every minute");
-                ui.label(format!("Signed in as {}", self.user));
-                ui.add_enabled_ui(self.pending.is_none() && self.draft.is_none(), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Refresh static leases").clicked() {
-                            let session = session.clone();
-                            self.run(ui.ctx().clone(), "Loading both VLANs…", move || {
-                                session.reservation_snapshot().map(Reply::Static)
-                            });
-                        } else if ui.button("Refresh dynamic leases").clicked() {
-                            self.run(ui.ctx().clone(), "Loading dynamic leases…", move || {
-                                session.dynamic_leases().map(Reply::Dynamic)
-                            });
-                        } else if let Backend::Direct(s)=&session && ui.button("Discover API account").clicked(){
-                            let s=s.clone();self.run(ui.ctx().clone(),"Checking API account…",move||s.discover_api_account().map(Reply::Notice));                        } else if ui.button("Disconnect").clicked() {
-                            self.session = None;self.analytics=None;self.last_update=None;
-                            self.dynamic.clear();
-                            self.snapshot = None;
-                            self.activity.clear();
-                            self.message = "Disconnected.".into();
-                        }
-                    })
-                });
-            } else {
+        egui::ScrollArea::vertical().show(ui,|ui|{
+            if self.session.is_some(){ui.label(format!("Connected to {} as {}",self.active_address,self.active_user));}
+            card().show(ui,|ui|{
+                ui.heading("Connection");
                 ui.add_enabled_ui(self.pending.is_none() && self.draft.is_none(), |ui| {
                     ui.horizontal(|ui| {
                         if ui
@@ -639,7 +631,7 @@ impl Appliance {
                         {
                             self.delegated = false;
                             self.password.clear();
-                            self.proxy_secret.clear();
+                            self.proxy_secret.clear();self.cookie.clear();self.certificate=None;
                             let saved = crate::profile::Saved::load();
                             self.address = saved
                                 .as_ref()
@@ -652,7 +644,7 @@ impl Appliance {
                             .clicked()
                             && !self.delegated
                         {
-                            self.delegated = true;
+                            self.delegated = true;self.cookie.clear();self.certificate=None;
                             self.password.clear();
                             self.address.clear();
                             self.user.clear();
@@ -663,7 +655,7 @@ impl Appliance {
                         }
                     });
                     egui::Grid::new("opnsense-login")
-                        .spacing([14.0, 8.0])
+                        .spacing([14.0, 10.0])
                         .show(ui, |ui| {
                             ui.label(if self.delegated {
                                 "Server URL"
@@ -672,25 +664,25 @@ impl Appliance {
                             });
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.address)
-                                    .hint_text("https://firewall:port"),
+                                    .desired_width(350.0).hint_text(if self.delegated {"https://server:port"} else {"https://firewall:81"}),
                             );
                             ui.end_row();
                             ui.label("Username");
-                            ui.text_edit_singleline(&mut self.user);
+                            ui.add(egui::TextEdit::singleline(&mut self.user).desired_width(350.0));
                             ui.end_row();
                             ui.label("Password");
-                            ui.add(egui::TextEdit::singleline(&mut self.password).password(true));
+                            ui.add(egui::TextEdit::singleline(&mut self.password).password(true).desired_width(350.0));
                             ui.end_row();
                             if self.delegated {
                                 ui.label("Proxy shared secret");
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.proxy_secret)
-                                        .password(true),
+                                        .password(true).desired_width(350.0),
                                 );
                                 ui.end_row();
                                 return;
                             }
-                            ui.label("Session cookie (optional)");ui.add(egui::TextEdit::singleline(&mut self.cookie).password(true));ui.end_row();                            ui.label("Certificate trust");
+                            ui.label("Session cookie (optional)");ui.add(egui::TextEdit::singleline(&mut self.cookie).password(true).desired_width(350.0));ui.end_row();                            ui.label("Certificate trust");
                             ui.horizontal(|ui| {
                                 let title = self
                                     .certificate
@@ -728,7 +720,7 @@ impl Appliance {
                         let user = self.user.clone();
                         let password = std::mem::take(&mut self.password);
                         let ca = self.certificate.clone();
-                        let delegated = self.delegated;let remember=self.remember;
+                        let delegated=self.delegated;let remember=self.remember && !password.is_empty();let cookie=std::mem::take(&mut self.cookie);
                         let secret = std::mem::take(&mut self.proxy_secret);
                         self.run(ui.ctx().clone(), "Signing in…", move || {
                             if delegated {
@@ -736,12 +728,59 @@ impl Appliance {
                                     .map(Backend::Delegated)
                                     .map(Self::connected);
                             }
-                            let session=Session::login(&address,&user,&password,ca.as_deref())?;
+                            let session=Session::authenticate(&address,&user,&password,ca.as_deref(),&cookie)?;
                             if remember{crate::profile::Saved::remember(&address,&user,&password,ca)?;}
                             Ok(Self::connected(Backend::Direct(session)))
                         });
                     }
                 });
+
+            });
+            if !self.message.is_empty(){ui.label(&self.message);}
+            ui.add_space(12.0);
+            ui.checkbox(&mut self.auto_refresh,"Refresh leases every minute");
+            self.range_ui(ui);
+        });
+    }
+    pub fn show(&mut self, ui: &mut Ui) {
+        ui.heading(RichText::new("OPNsense").size(30.0));
+        ui.add_space(8.0);
+        card().show(ui, |ui| {
+            if let Some(session) = self.session.clone() {
+                ui.strong(&self.active_address);
+                ui.checkbox(&mut self.auto_refresh, "Refresh leases every minute");
+                ui.label(format!("Signed in as {}", self.active_user));
+                ui.add_enabled_ui(self.pending.is_none() && self.draft.is_none(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Refresh static leases").clicked() {
+                            let session = session.clone();
+                            self.run(ui.ctx().clone(), "Loading both VLANs…", move || {
+                                session.reservation_snapshot().map(Reply::Static)
+                            });
+                        } else if ui.button("Refresh dynamic leases").clicked() {
+                            self.run(ui.ctx().clone(), "Loading dynamic leases…", move || {
+                                session.dynamic_leases().map(Reply::Dynamic)
+                            });
+                        } else if let Backend::Direct(s) = &session
+                            && ui.button("Discover API account").clicked()
+                        {
+                            let s = s.clone();
+                            self.run(ui.ctx().clone(), "Checking API account…", move || {
+                                s.discover_api_account().map(Reply::Notice)
+                            });
+                        } else if ui.button("Disconnect").clicked() {
+                            self.session = None;
+                            self.analytics = None;
+                            self.last_update = None;
+                            self.dynamic.clear();
+                            self.snapshot = None;
+                            self.activity.clear();
+                            self.message = "Disconnected.".into();
+                        }
+                    })
+                });
+            } else if ui.button("Open connection settings").clicked() {
+                self.open_settings = true;
             }
         });
         if let Some(snapshot) = &self.snapshot {

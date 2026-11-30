@@ -62,6 +62,21 @@ impl Workspace {
     pub fn reviewing(&self) -> bool {
         self.bulk.is_some() || self.paste.is_some() || self.detail.is_some()
     }
+    pub fn clear_live_snapshot(&mut self) {
+        for book in &mut self.books {
+            if book
+                .existing
+                .as_ref()
+                .is_some_and(|s| s.label.starts_with("OPNsense · "))
+            {
+                book.existing = None;
+                book.rebuild();
+            }
+        }
+        self.bulk = None;
+        self.detail = None;
+        self.refresh();
+    }
     pub fn set_appliance_snapshot(&mut self, rows: [Vec<Lease>; 2], address: &str) {
         for (book, rows) in self.books.iter_mut().zip(rows) {
             book.existing = Some(Source {

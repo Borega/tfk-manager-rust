@@ -4,7 +4,7 @@ A native Rust desktop client for OPNsense lease management on Windows and macOS.
 
 ## Connect
 
-On startup the app loads its remembered direct connection, or the original TFK Manager profile and OPNsense OS keyring entry. A successful sign-in reads both static VLANs and the current dynamic leases. To set up another connection, use **OPNsense**. Direct mode supports a username and password or an existing session cookie. **Remember this connection** saves the direct password in the OS credential store. Settings files contain the origin, account name and optional certificate path. Session cookies stay in memory.
+On startup the app loads its remembered direct connection, or the original TFK Manager profile and OPNsense OS keyring entry. A successful sign-in reads both static VLANs and the current dynamic leases. Open **Settings → Connection** in the sidebar to enter or change connection details. New installations without a saved profile open Settings automatically. Direct mode supports a username and password or an existing session cookie. **Remember this connection** saves the direct password in the OS credential store. Settings files contain the origin, account name and optional certificate path. Session cookies stay in memory.
 
 System trust is the default. For a private CA, select its PEM certificate. For a known legacy appliance, select a trusted DER copy of its exact leaf certificate. This mode checks the leaf bytes and the TLS handshake signature. A changed certificate fails authentication. The installed build can also use an origin-specific certificate in its local application data directory. **Discover API account** retrieves API credentials using the authenticated GUI session and stores them in the OS credential store.
 
