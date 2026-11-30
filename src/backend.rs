@@ -1,0 +1,324 @@
+use crate::{
+    conversion::{Change, Snapshot},
+    inventory::Lease,
+    opnsense::{self, Dynamic, Session, WriteFailure},
+};
+use hmac::{Hmac, Mac};
+use reqwest::{Url, blocking::Client};
+use serde_json::{Value, json};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+struct Tokens {
+    access: String,
+    refresh: String,
+}
+#[derive(Clone)]
+pub struct Proxy {
+    base: Url,
+    client: Client,
+    tokens: Arc<Mutex<Tokens>>,
+    secret: Arc<String>,
+    pub admin: bool,
+}
+fn tokens(v: &Value) -> Result<Tokens, String> {
+    Ok(Tokens {
+        access: v["accessToken"]
+            .as_str()
+            .ok_or("Missing access token")?
+            .into(),
+        refresh: v["refreshToken"]
+            .as_str()
+            .ok_or("Missing refresh token")?
+            .into(),
+    })
+}
+fn canonical(v: &Value) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for c in v.to_string().chars() {
+        if c.is_ascii() && c != '\u{7f}' {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                write!(out, "\\u{unit:04x}").unwrap();
+            }
+        }
+    }
+    out
+}
+impl Proxy {
+    pub fn login(url: &str, user: &str, password: &str, secret: String) -> Result<Self, String> {
+        let base = Url::parse(url.trim()).map_err(|_| "Invalid server URL")?;
+        if base.scheme() != "https"
+            && !(base.scheme() == "http"
+                && matches!(base.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+        {
+            return Err("Use HTTPS or a local server.".into());
+        }
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let resp = client
+            .post(base.join("/api/auth/login").unwrap())
+            .json(&json!({"username":user,"password":password}))
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| e.without_url().to_string())?;
+        let v: Value = resp.json().map_err(|_| "Invalid server login response")?;
+        Ok(Self {
+            base,
+            client,
+            tokens: Arc::new(Mutex::new(tokens(&v)?)),
+            secret: Arc::new(secret),
+            admin: v["role"] == "admin",
+        })
+    }
+    fn refresh(&self, token: &str) -> Result<(), String> {
+        let mut saved = self.tokens.lock().unwrap();
+        if saved.access == token {
+            let v: Value = self
+                .client
+                .post(self.base.join("/api/auth/refresh").unwrap())
+                .json(&json!({"refreshToken":saved.refresh}))
+                .send()
+                .and_then(|r| r.error_for_status())
+                .and_then(|r| r.json())
+                .map_err(|_| "Server session expired.")?;
+            *saved = tokens(&v)?;
+        }
+        Ok(())
+    }
+    fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
+        for attempt in 0..2 {
+            let token = self.tokens.lock().unwrap().access.clone();
+            let response = self
+                .client
+                .get(self.base.join(path).unwrap())
+                .query(query)
+                .bearer_auth(&token)
+                .send()
+                .map_err(|e| e.without_url().to_string())?;
+            if attempt == 0 && response.status().as_u16() == 401 {
+                self.refresh(&token)?;
+                continue;
+            }
+            return response
+                .error_for_status()
+                .and_then(|r| r.json())
+                .map_err(|e| e.without_url().to_string());
+        }
+        Err("Server session expired.".into())
+    }
+    pub fn analysis(&self, hours: i64) -> Result<(Value, Value), String> {
+        let end = chrono::Utc::now();
+        let start = end - chrono::Duration::hours(hours);
+        let window = [
+            ("startAt", start.to_rfc3339()),
+            ("endAt", end.to_rfc3339()),
+            (
+                "bucketGrain",
+                if hours <= 24 { "fine" } else { "coarse" }.to_owned(),
+            ),
+        ];
+        Ok((
+            self.get("/api/analysis/dashboard", &window)?,
+            self.get("/api/status/freshness", &[])?,
+        ))
+    }
+    pub fn execute(&self, op: &str, payload: Value) -> Result<Value, WriteFailure> {
+        use WriteFailure::{Rejected, Uncertain};
+        for attempt in 0..2 {
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let stamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let audience = "tfk-manager-server";
+            let mut mac = Hmac::<sha2::Sha256>::new_from_slice(self.secret.as_bytes())
+                .expect("HMAC accepts any key");
+            mac.update(
+                [op, &nonce, &stamp, audience, &canonical(&payload)]
+                    .join("\n")
+                    .as_bytes(),
+            );
+            let signature = format!("{:x}", mac.finalize().into_bytes());
+            let token = self.tokens.lock().unwrap().access.clone();
+            let res=self.client.post(self.base.join("/api/proxy/execute").unwrap()).bearer_auth(&token)
+                .header("X-Proxy-Signature",signature).json(&json!({"operation":op,"payload":payload,"requestNonce":nonce,"requestTimestamp":stamp,"requestAudience":audience}))
+                .send().map_err(|_|Uncertain("No server response. Verify current state.".into()))?;
+            let status = res.status();
+            let data: Value = res
+                .json()
+                .map_err(|_| Uncertain("Invalid server response.".into()))?;
+            // Only replay a request rejected by the server's own access-token check.
+            if status.as_u16() == 401
+                && attempt == 0
+                && matches!(
+                    data["errorCode"].as_str(),
+                    Some("token_expired" | "token_invalid")
+                )
+            {
+                self.refresh(&token).map_err(Rejected)?;
+                continue;
+            }
+            if !status.is_success() {
+                let msg = format!(
+                    "Server {status}: {} · {}",
+                    data["errorCode"].as_str().unwrap_or("error"),
+                    data["requestId"].as_str().unwrap_or("")
+                );
+                return Err(if status.is_client_error() {
+                    Rejected(msg)
+                } else {
+                    Uncertain(msg)
+                });
+            }
+            if data["operation"] != op
+                || data["requestId"].as_str().is_none()
+                || data["result"]["ok"] != true
+            {
+                return Err(Uncertain(
+                    "Unrecognized delegated operation response.".into(),
+                ));
+            }
+            return Ok(data["result"].clone());
+        }
+        Err(Rejected("Server session expired.".into()))
+    }
+}
+
+#[derive(Clone)]
+pub enum Backend {
+    Direct(Session),
+    Delegated(Proxy),
+}
+impl Backend {
+    pub fn writable(&self) -> bool {
+        match self {
+            Self::Direct(_) => true,
+            Self::Delegated(p) => p.admin,
+        }
+    }
+    pub fn reservation_snapshot(&self) -> Result<Snapshot, String> {
+        match self {
+            Self::Direct(s) => s.reservation_snapshot(),
+            Self::Delegated(p) => {
+                let v = p
+                    .execute("getStaticLeases", json!({}))
+                    .map_err(|e| e.to_string())?;
+                let mut snap = Snapshot {
+                    managed: Default::default(),
+                    other: Vec::new(),
+                };
+                for row in v["rows"]
+                    .as_array()
+                    .ok_or("Missing delegated static lease rows.")?
+                {
+                    let lease = Lease {
+                        name: row["hostname"].as_str().ok_or("Missing hostname")?.into(),
+                        ip: row["ip"]
+                            .as_str()
+                            .unwrap_or("")
+                            .parse()
+                            .map_err(|_| "Invalid lease IP")?,
+                        mac: row["mac"]
+                            .as_str()
+                            .ok_or("Missing MAC")?
+                            .to_ascii_uppercase(),
+                    };
+                    match row["iface"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .as_str()
+                    {
+                        "lan" | "gruen" => snap.managed[0].push(lease),
+                        "opt4" | "wlanbyod" => snap.managed[1].push(lease),
+                        _ => snap.other.push(lease),
+                    }
+                }
+                Ok(snap)
+            }
+        }
+    }
+    pub fn dynamic_leases(&self) -> Result<Vec<Dynamic>, String> {
+        match self {
+            Self::Direct(s) => s.dynamic_leases(),
+            Self::Delegated(p) => opnsense::parse_dynamic(
+                &p.execute("getDynamicLeases", json!({}))
+                    .map_err(|e| e.to_string())?,
+            ),
+        }
+    }
+    pub fn apply(&self, c: &Change, from_dynamic: bool) -> Result<(), WriteFailure> {
+        match self {
+            Self::Direct(s) => s.apply_reservation(c),
+            Self::Delegated(p) => {
+                if !p.admin {
+                    return Err(WriteFailure::Rejected(
+                        "An admin server session is required.".into(),
+                    ));
+                }
+                let op = match (c.path, from_dynamic) {
+                    ("add_static_lease", true) => "moveDynamicToStatic",
+                    ("update_static_lease", true) => "updateStaticFromDynamic",
+                    ("add_static_lease", false) => "addStaticLease",
+                    ("update_static_lease", false) => "updateStaticLease",
+                    ("del_static_lease", false) => "deleteStaticLease",
+                    _ => return Err(WriteFailure::Rejected("Unknown lease operation.".into())),
+                };
+                let mut payload = c.body.clone();
+                let iface = payload.as_object_mut().unwrap().remove("if").unwrap();
+                payload["iface"] = if from_dynamic {
+                    match iface.as_str() {
+                        Some("lan") => "Gruen",
+                        Some("opt4") => "WLANBYOD",
+                        _ => return Err(WriteFailure::Rejected("Invalid source VLAN.".into())),
+                    }
+                    .into()
+                } else {
+                    iface
+                };
+                p.execute(op, payload).map(|_| ())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires an explicitly configured read-only server"]
+    fn delegated_live_reads() {
+        let var = |name| std::env::var(name).unwrap();
+        let proxy = Proxy::login(
+            &var("TFK_TEST_SERVER"),
+            &var("TFK_TEST_USER"),
+            &var("TFK_TEST_PASSWORD"),
+            var("TFK_TEST_SECRET"),
+        )
+        .unwrap();
+        assert!(!proxy.admin);
+        let (dashboard, freshness) = proxy.analysis(24).unwrap();
+        assert!(
+            dashboard["window"]["eventCount"].is_number()
+                && freshness["data"]["sources"].is_array()
+        );
+        let b = Backend::Delegated(proxy.clone());
+        let s = b.reservation_snapshot().unwrap();
+        let d = b.dynamic_leases().unwrap();
+        let fw = proxy
+            .execute("getFirewallSnapshot", json!({"limit":1}))
+            .unwrap();
+        assert!(fw["rows"].as_array().is_some_and(|r| !r.is_empty()));
+        eprintln!(
+            "Verified delegated reads: green={}, BYOD={}, dynamic={}, firewall event received",
+            s.managed[0].len(),
+            s.managed[1].len(),
+            d.len()
+        );
+    }
+}

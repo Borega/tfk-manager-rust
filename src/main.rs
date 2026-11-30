@@ -1,21 +1,20 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod appliance;
+mod backend;
 mod bulk;
 mod conversion;
+mod firewall;
 mod inventory;
 mod opnsense;
+mod pin;
+mod profile;
 mod workspace;
 use egui::{Color32, RichText};
-use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+
 use workspace::{MINT, MUTED, PANEL, Workspace};
 
 use eframe::egui;
-
-const LEASE_COUNT: usize = 10_000;
-const LOG_LIMIT: usize = 2_000;
-const TICK: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -23,20 +22,15 @@ enum Page {
     Leases,
     Firewall,
     Activity,
-}
-
-fn address(id: usize) -> String {
-    format!("10.42.{}.{}", id / 254, id % 254 + 1)
+    History,
 }
 
 struct Desktop {
     page: Page,
     appliance: appliance::Appliance,
     workspace: Workspace,
-    logs: VecDeque<u64>,
-    next_event: u64,
-    playing: bool,
-    last_tick: Instant,
+    firewall: firewall::Firewall,
+    startup: bool,
 }
 
 impl Default for Desktop {
@@ -45,89 +39,8 @@ impl Default for Desktop {
             page: Page::Leases,
             appliance: Default::default(),
             workspace: Workspace::default(),
-            logs: VecDeque::with_capacity(LOG_LIMIT),
-            next_event: 0,
-            playing: false,
-            last_tick: Instant::now(),
-        }
-    }
-}
-
-impl Desktop {
-    fn replay_controls(&mut self, ui: &mut egui::Ui) {
-        let label = if self.playing {
-            "Pause replay"
-        } else {
-            "Start replay"
-        };
-        if ui.button(label).clicked() {
-            self.playing = !self.playing;
-            self.last_tick = Instant::now();
-        }
-        ui.label(format!(
-            "{} events retained / {} generated",
-            self.logs.len(),
-            self.next_event
-        ));
-    }
-
-    fn firewall(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Firewall log");
-        self.replay_controls(ui);
-        if self.logs.is_empty() {
-            ui.label("Start replay to inspect synthetic firewall events.");
-            return;
-        }
-        use egui_extras::{Column, TableBuilder};
-        TableBuilder::new(ui)
-            .striped(true)
-            .column(Column::initial(100.0))
-            .column(Column::initial(100.0))
-            .column(Column::remainder())
-            .header(28.0, |mut row| {
-                for title in ["Event", "Action", "Source IP"] {
-                    row.col(|ui| {
-                        ui.strong(title);
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(25.0, self.logs.len(), |mut row| {
-                    let event = self.logs[self.logs.len() - 1 - row.index()];
-                    row.col(|ui| {
-                        ui.monospace(format!("{event:08}"));
-                    });
-                    row.col(|ui| {
-                        if event.is_multiple_of(5) {
-                            ui.colored_label(Color32::LIGHT_RED, "Block");
-                        } else {
-                            ui.colored_label(MINT, "Pass");
-                        }
-                    });
-                    row.col(|ui| {
-                        ui.monospace(address((event % LEASE_COUNT as u64) as usize));
-                    });
-                })
-            });
-    }
-    fn activity(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Firewall activity");
-        self.replay_controls(ui);
-        let blocked = self.logs.iter().filter(|id| id.is_multiple_of(5)).count();
-        for (label, count) in [("Passed", self.logs.len() - blocked), ("Blocked", blocked)] {
-            let fraction = count as f32 / self.logs.len().max(1) as f32;
-            ui.label(label);
-            ui.add(egui::ProgressBar::new(fraction).text(format!("{count} events")));
-        }
-    }
-
-    fn append_batch(&mut self) {
-        for _ in 0..10 {
-            if self.logs.len() == LOG_LIMIT {
-                self.logs.pop_front();
-            }
-            self.logs.push_back(self.next_event);
-            self.next_event += 1;
+            firewall: Default::default(),
+            startup: true,
         }
     }
 }
@@ -135,14 +48,15 @@ impl Desktop {
 impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.appliance.poll(&mut self.workspace);
-        if self.playing {
-            if self.last_tick.elapsed() >= TICK {
-                self.append_batch();
-                self.last_tick = Instant::now();
-            }
-            ui.ctx()
-                .request_repaint_after(TICK.saturating_sub(self.last_tick.elapsed()));
+        if self.startup {
+            self.startup = false;
+            self.appliance.restore(ui.ctx().clone());
         }
+        if self.appliance.session().is_none() {
+            self.firewall.reset();
+        }
+        self.firewall.poll(ui.ctx());
+        self.appliance.tick(ui.ctx(), self.workspace.reviewing());
         egui::Panel::left("navigation")
             .exact_size(170.0)
             .resizable(false)
@@ -175,8 +89,9 @@ impl eframe::App for Desktop {
                 for (page, name) in [
                     (Page::Leases, "Lease management"),
                     (Page::Appliance, "OPNsense"),
-                    (Page::Firewall, "Firewall replay"),
-                    (Page::Activity, "Replay analytics"),
+                    (Page::Firewall, "Firewall log"),
+                    (Page::Activity, "Network activity"),
+                    (Page::History, "Run history"),
                 ] {
                     let active = self.page == page;
                     let button = egui::Button::new(RichText::new(name).color(if active {
@@ -195,7 +110,14 @@ impl eframe::App for Desktop {
                     }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    ui.label(RichText::new("Local workspace").color(MUTED));
+                    ui.label(
+                        RichText::new(if self.appliance.session().is_some() {
+                            "Connected · OPNsense"
+                        } else {
+                            "Local workspace"
+                        })
+                        .color(MUTED),
+                    );
                 });
             });
         egui::CentralPanel::default()
@@ -207,8 +129,12 @@ impl eframe::App for Desktop {
             .show(ui, |ui| match self.page {
                 Page::Leases => self.workspace.show(ui, &mut self.appliance),
                 Page::Appliance => self.appliance.show(ui),
-                Page::Firewall => self.firewall(ui),
-                Page::Activity => self.activity(ui),
+                Page::Firewall => self.firewall.show(ui, self.appliance.session(), false),
+                Page::Activity => {
+                    self.appliance.analytics_ui(ui);
+                    self.firewall.show(ui, self.appliance.session(), true);
+                }
+                Page::History => self.appliance.history_ui(ui),
             });
     }
 }
@@ -235,20 +161,4 @@ fn main() -> eframe::Result {
             Ok(Box::<Desktop>::default())
         }),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn replay_evicts_oldest_events_and_keeps_sequence() {
-        let mut app = Desktop::default();
-        for _ in 0..(LOG_LIMIT / 10 + 1) {
-            app.append_batch();
-        }
-        assert_eq!(app.logs.len(), LOG_LIMIT);
-        assert_eq!(app.logs.front(), Some(&10));
-        assert_eq!(app.logs.back(), Some(&(LOG_LIMIT as u64 + 9)));
-    }
 }

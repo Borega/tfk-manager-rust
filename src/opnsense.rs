@@ -28,6 +28,7 @@ pub struct Session {
     base: Url,
     client: Client,
     csrf: Option<String>,
+    pub(crate) stream_client: reqwest::Client,
 }
 
 fn error(e: reqwest::Error) -> String {
@@ -40,6 +41,15 @@ impl Session {
         user: &str,
         password: &str,
         ca: Option<&Path>,
+    ) -> Result<Self, String> {
+        Self::authenticate(address, user, password, ca, "")
+    }
+    pub fn authenticate(
+        address: &str,
+        user: &str,
+        password: &str,
+        ca: Option<&Path>,
+        cookies: &str,
     ) -> Result<Self, String> {
         let base =
             Url::parse(address.trim()).map_err(|_| "Enter the HTTPS address of the appliance.")?;
@@ -57,18 +67,45 @@ impl Session {
             return Err("Enter the appliance origin, including its port.".into());
         }
         let origin = base.origin();
-        let mut builder = Client::builder()
-            .cookie_store(true)
+        let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        let build_client = || -> Result<reqwest::ClientBuilder, String> {
+            let mut builder = reqwest::Client::builder()
+            .cookie_provider(jar.clone())
             .connect_timeout(Duration::from_secs(30))
-            .timeout(Duration::from_secs(60))
+
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
             .redirect(Policy::none());
-        if let Some(path) = ca {
-            let bytes = std::fs::read(path).map_err(|e| format!("Certificate: {e}"))?;
-            builder = builder
-                .add_root_certificate(reqwest::Certificate::from_pem(&bytes).map_err(error)?);
-        }
-        let client = builder.build().map_err(error)?;
+            if let Some(path) = ca {
+                let bytes = std::fs::read(path).map_err(|e| format!("Certificate: {e}"))?;
+                builder = if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("der"))
+                {
+                    builder
+                        .use_preconfigured_tls(crate::pin::config(bytes)?)
+                        .no_proxy()
+                } else {
+                    builder.add_root_certificate(
+                        reqwest::Certificate::from_pem(&bytes).map_err(error)?,
+                    )
+                };
+            }
+            if ca.is_none()
+                && let Some(path) = crate::profile::pin_file(&base)
+                && path.exists()
+            {
+                let pin = std::fs::read(path).map_err(|e| e.to_string())?;
+                builder = builder
+                    .use_preconfigured_tls(crate::pin::config(pin)?)
+                    .no_proxy();
+            }
+            Ok(builder)
+        };
+        let stream_client = build_client()?.build().map_err(error)?;
+        let client = reqwest::blocking::ClientBuilder::from(build_client()?)
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(error)?;
         let page = |mut response: reqwest::blocking::Response| -> Result<String, String> {
             for _ in 0..8 {
                 if !response.status().is_redirection() {
@@ -93,29 +130,46 @@ impl Session {
             }
             Err("Too many login redirects.".into())
         };
-        let login = page(client.get(base.clone()).send().map_err(error)?)?;
         let selector = Selector::parse("input[type=hidden][name]").unwrap();
-        let mut fields: HashMap<String, String> = Html::parse_document(&login)
-            .select(&selector)
-            .map(|n| {
-                (
-                    n.attr("name").unwrap().into(),
-                    n.attr("value").unwrap_or("").into(),
-                )
-            })
-            .collect();
-        fields.insert("usernamefld".into(), user.into());
-        fields.insert("passwordfld".into(), password.into());
-        fields.insert("login".into(), "1".into());
-        let response = page(
-            client
-                .post(base.clone())
-                .header("Referer", base.as_str())
-                .header("Origin", base.origin().ascii_serialization())
-                .form(&fields)
-                .send()
-                .map_err(error)?,
-        )?;
+        for pair in cookies
+            .trim()
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !pair.contains('=') || pair.bytes().any(|b| b.is_ascii_control()) {
+                return Err("Invalid session cookie header.".into());
+            }
+            jar.add_cookie_str(&format!("{pair}; Path=/; Secure"), &base);
+        }
+        let (login, response) = if password.is_empty() && !cookies.trim().is_empty() {
+            (String::new(), String::new())
+        } else {
+            let login = page(client.get(base.clone()).send().map_err(error)?)?;
+
+            let mut fields: HashMap<String, String> = Html::parse_document(&login)
+                .select(&selector)
+                .map(|n| {
+                    (
+                        n.attr("name").unwrap().into(),
+                        n.attr("value").unwrap_or("").into(),
+                    )
+                })
+                .collect();
+            fields.insert("usernamefld".into(), user.into());
+            fields.insert("passwordfld".into(), password.into());
+            fields.insert("login".into(), "1".into());
+            let response = page(
+                client
+                    .post(base.clone())
+                    .header("Referer", base.as_str())
+                    .header("Origin", base.origin().ascii_serialization())
+                    .form(&fields)
+                    .send()
+                    .map_err(error)?,
+            )?;
+            (login, response)
+        };
         let dashboard = page(
             client
                 .get(base.join("ui/core/dashboard").unwrap())
@@ -142,7 +196,12 @@ impl Session {
                         .map(str::to_owned)
                 })
             });
-        Ok(Self { base, client, csrf })
+        Ok(Self {
+            base,
+            client,
+            csrf,
+            stream_client,
+        })
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::blocking::RequestBuilder {
@@ -231,6 +290,82 @@ impl Session {
             }
         }
     }
+    pub fn discover_api_account(&self) -> Result<String, String> {
+        fn find(v: &Value) -> Option<(String, String, String)> {
+            if let Some(obj) = v.as_object() {
+                let key = field(v, &["apikey", "api_key", "key", "token"]);
+                let secret = field(v, &["apisecret", "api_secret", "secret"]);
+                if !key.is_empty() && !secret.is_empty() {
+                    return Some((
+                        field(
+                            v,
+                            &[
+                                "username",
+                                "apiusername",
+                                "api_username",
+                                "apikeyname",
+                                "user",
+                                "name",
+                            ],
+                        )
+                        .into(),
+                        key.into(),
+                        secret.into(),
+                    ));
+                }
+                return obj.values().find_map(find);
+            }
+            v.as_array()?.iter().find_map(find)
+        }
+        let v = self.get("/api/tfk/dhcp/apiuserinformation")?;
+        let (user, key, secret) = find(&v).ok_or("The appliance returned no API credentials.")?;
+        let entry = keyring::Entry::new(
+            "tfk-manager-native-api",
+            &self.base.origin().ascii_serialization(),
+        )
+        .map_err(|e| e.to_string())?;
+        entry
+            .set_password(
+                &serde_json::json!({"username":user,"key":key,"secret":secret}).to_string(),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "API account {user} saved in the OS credential store."
+        ))
+    }
+    pub async fn stream(&self) -> Result<reqwest::Response, String> {
+        let response = self
+            .stream_client
+            .get(
+                self.base
+                    .join("/api/diagnostics/firewall/streamLog")
+                    .unwrap(),
+            )
+            .header("Accept", "text/event-stream, application/json, */*")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header(
+                "Referer",
+                self.base
+                    .join("/ui/diagnostics/firewall/log")
+                    .unwrap()
+                    .as_str(),
+            )
+            .send()
+            .await
+            .map_err(error)?
+            .error_for_status()
+            .map_err(error)?;
+        if response
+            .headers()
+            .get("content-type")
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or_default()
+            .contains("text/html")
+        {
+            return Err("Firewall stream returned a login page.".into());
+        }
+        Ok(response)
+    }
     pub fn dynamic_leases(&self) -> Result<Vec<Dynamic>, String> {
         parse_dynamic(&self.get("/api/tfk/dhcp/dynamic_leases")?)
     }
@@ -318,7 +453,7 @@ pub struct Dynamic {
     pub status: String,
     pub online: bool,
 }
-fn parse_dynamic(payload: &Value) -> Result<Vec<Dynamic>, String> {
+pub(crate) fn parse_dynamic(payload: &Value) -> Result<Vec<Dynamic>, String> {
     let rows = payload
         .get("rows")
         .and_then(Value::as_array)
@@ -529,5 +664,54 @@ mod tests {
         assert!(green.is_empty());
         assert_eq!(byod.len(), 1);
         assert!(parse_static(&serde_json::json!({"lan":[]})).is_err());
+    }
+}
+
+#[cfg(test)]
+mod installed_appliance {
+    use super::*;
+    #[test]
+    #[ignore = "explicit read-only verification against the installed desktop profile"]
+    fn reads_live_leases_and_firewall() {
+        let saved = crate::profile::Saved::load().expect("installed profile");
+        let s = Session::login(
+            &saved.address,
+            &saved.username,
+            &saved.password().unwrap(),
+            None,
+        )
+        .unwrap();
+        let data = s.reservation_snapshot().unwrap();
+        let dynamic = s.dynamic_leases().unwrap();
+        eprintln!(
+            "Verified static leases: green={}, BYOD={}, other={}; dynamic={}",
+            data.managed[0].len(),
+            data.managed[1].len(),
+            data.other.len(),
+            dynamic.len()
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                let mut stream = s.stream().await.unwrap();
+                let mut buf = Vec::new();
+                while let Some(bytes) = stream.chunk().await.unwrap() {
+                    buf.extend_from_slice(&bytes);
+                    while let Some(i) = buf.iter().position(|&b| b == b'\n') {
+                        let line: Vec<_> = buf.drain(..=i).collect();
+                        if crate::firewall::Event::parse(&line).is_some() {
+                            return;
+                        }
+                    }
+                }
+                panic!("stream ended before event");
+            })
+            .await
+            .expect("timed out waiting for live event");
+        });
+        eprintln!("Verified authenticated live firewall event");
     }
 }

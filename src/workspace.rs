@@ -43,7 +43,7 @@ pub struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         let mut ws = Self {
-            books: [Inventory::sample(), Inventory::default()],
+            books: Default::default(),
             network: 0,
             query: String::new(),
             filter: None,
@@ -59,11 +59,11 @@ impl Default for Workspace {
     }
 }
 impl Workspace {
+    pub fn reviewing(&self) -> bool {
+        self.bulk.is_some() || self.paste.is_some() || self.detail.is_some()
+    }
     pub fn set_appliance_snapshot(&mut self, rows: [Vec<Lease>; 2], address: &str) {
         for (book, rows) in self.books.iter_mut().zip(rows) {
-            if book.demo {
-                *book = Inventory::default();
-            }
             book.existing = Some(Source {
                 label: format!("OPNsense · {address}"),
                 rows,
@@ -93,9 +93,6 @@ impl Workspace {
     fn import(&mut self, incoming: bool, label: String, text: &str) -> Result<(), String> {
         let rows = parse(text)?;
         let book = &mut self.books[self.network];
-        if book.demo {
-            *book = Inventory::default();
-        }
         let source = Some(Source { label, rows });
         if incoming {
             book.incoming = source;
@@ -169,8 +166,8 @@ impl Workspace {
     pub fn show(&mut self, ui: &mut Ui, appliance: &mut crate::appliance::Appliance) {
         ui.horizontal(|ui| {
             ui.heading(RichText::new("Lease workspace").size(30.0));
-            if self.books[self.network].demo {
-                ui.label(RichText::new("Sample data").color(MINT));
+            if appliance.session().is_none() {
+                ui.label(appliance.connection_status());
             }
         });
         ui.horizontal(|ui| {

@@ -1,27 +1,32 @@
 # TFK Manager Native
 
-A standalone Rust desktop prototype for Windows and macOS, built with egui and eframe. Run locally with `cargo run --release --locked`. The built executable runs independently of Cargo or Python.
+A native Rust desktop client for OPNsense lease management on Windows and macOS. Run `cargo run --release --locked` from a checkout. Users can run the release executable without installing Python, Node or Rust.
 
-## First milestone
+## Connect
 
-The lease workspace starts with 10,000 sample leases in Gruen. Open or paste a semicolon-separated inventory and an existing export to review changes locally. The first successful import replaces the sample pair. Gruen and WLANBYOD each retain separate inputs during the session. Search by name, IP or MAC, filter statuses, select a device to inspect conflicts, and export the filtered review. Sort by clicking the IP header. In Firewall, start or pause synthetic event replay. Activity shows the action distribution over the most recent 2,000 events. Replay and CSV review work offline.
+On startup the app loads its remembered direct connection, or the original TFK Manager profile and OPNsense OS keyring entry. A successful sign-in reads both static VLANs and the current dynamic leases. To set up another connection, use **OPNsense**. Direct mode supports a username and password or an existing session cookie. **Remember this connection** saves the direct password in the OS credential store. Settings files contain the origin, account name and optional certificate path. Session cookies stay in memory.
 
-Compare release builds on the same Windows and Mac hardware with the current Tauri app. Measure cold launch to interactive, tab switching and scrolling under replay, installer and installed sizes, and memory use. For comparable scrolling measurements use identical row counts and event rates in both clients.
+System trust is the default. For a private CA, select its PEM certificate. For a known legacy appliance, select a trusted DER copy of its exact leaf certificate. This mode checks the leaf bytes and the TLS handshake signature. A changed certificate fails authentication. The installed build can also use an origin-specific certificate in its local application data directory. **Discover API account** retrieves API credentials using the authenticated GUI session and stores them in the OS credential store.
 
-## OPNsense migration
+**Delegated server** uses the original server login and signed proxy API. Analysts can read leases and firewall snapshots. Admins can apply changes. Enter the server URL, username, password and proxy shared secret. The server must already be running. Use HTTPS for a remote server or HTTP on loopback.
 
-Open **OPNsense**, enter the appliance HTTPS origin and GUI account, then select **Sign in**. The client submits the existing login form, follows same-origin redirects, retains session cookies in memory and checks the dashboard. Use the certificate selector for an appliance CA outside system trust. The address must match the certificate. Credentials are entered per session in this build.
+## Lease management
 
-**Refresh static leases** loads both snapshots into Lease management. Grünes Netz uses the appliance interface `lan` (Gruen), and BYOD uses `opt4` (WLANBYOD). A successful refresh preserves imported incoming CSVs, replaces existing exports, and clears synthetic data. A failed refresh preserves both workspaces. **Refresh dynamic leases** lists all reported interfaces, with filters for both managed VLANs.
+Grünes Netz maps to `lan` and BYOD to `opt4`. Open or paste a semicolon-separated incoming inventory to compare it with a live snapshot or a previous export. Each VLAN has independent inputs. Search by hostname, IP or MAC, sort by IP, inspect conflicts and export the review. The OPNsense page also exports appliance-format static and dynamic CSVs.
 
-| Original operation | Native migration status |
-| --- | --- |
-| Direct GUI login, session cookies, static and dynamic reads | Implemented and exercised against an HTTP fixture. Appliance validation pending. |
-| Static lease CSV import, filtering, comparison and review export | Available for both VLANs. Appliance-format static and dynamic CSV exports are available. Open **Review batch** to select changes or run an offline preview. |
-| Bulk add, update, skip, delete and forced delete selections | Available in direct mode on both VLANs. Select or skip individual rows or groups. Secondary conflict deletions appear alongside the update that requires them. Live runs check the current VLAN snapshot, apply deletions before updates and additions, and refresh leases. The batch results record rejections, dependency skips, cancellations and uncertain outcomes. |
-| Dynamic to static reservation and updating a conflicting reservation | Implemented for direct OPNsense sessions on both VLANs. Select Move on a dynamic row, edit the hostname and IPv4 address, use conflict suggestions, or update the matching static reservation with IP, MAC, or both. Updating preserves the static hostname. Both lists refresh after submission or cancellation. Delegated server mode remains pending. |
-| API credential discovery, stored settings and OS keyring reuse, existing-cookie login | Pending. Preserve the deployed account and permission model. |
-| Firewall live stream, stop, filters and source health | Pending. Synthetic replay is available separately. |
-| Run log, history, cancellation, address-range usage, delegated server operations and analysis | Pending. Preserve direct and delegated modes and their existing data contracts. |
+**Review batch** supports add, update, skip, delete and secondary-conflict deletion. Dry run is the default. Live application rechecks the selected VLAN, processes deletions before updates and additions, records per-row outcomes and refreshes the leases. Cancellation stops remaining requests.
 
-MSD webfilter remains deferred until the provider restores access. Compare Windows and macOS release performance against the existing application and verify signed installers and upgrades before distribution.
+In **OPNsense → Dynamic leases**, select **Move…** for a supported VLAN. Review the source interface and MAC, edit the hostname and IPv4 address, use a suggested free value or update the matching static reservation with its dynamic IP, MAC, or both. Updating preserves the static hostname. Both lists refresh after submission or cancellation.
+
+## Monitoring
+
+- **Firewall log** starts or stops the authenticated live stream. Delegated mode uses the server's firewall snapshot operation. Filter by action or search the most recent 2,000 events.
+- **Network activity** shows the Grünes Netz address range, current and peak usage, and the distribution of firewall actions. With a delegated session it can load a historical dashboard and source freshness for the last day, week or month.
+- **Run history** loads the original application's run records and native operation results. New records are written to the native application's data directory.
+- Enable the one-minute lease refresh on the OPNsense screen for periodic reads.
+
+## Verification and release
+
+Run `cargo test --release --locked` and `cargo clippy --release --locked --all-targets -- -D warnings`. Two ignored tests make explicit read-only live checks. The direct test uses the installed profile. The delegated test expects an analyst test login through the TFK_TEST_SERVER, TFK_TEST_USER, TFK_TEST_PASSWORD and TFK_TEST_SECRET environment variables. Production writes require separate verification.
+
+Windows direct and delegated read paths have been exercised with live data. The Mac build has a CI job and awaits execution on macOS. Signed installers, upgrade distribution and full legacy UI/analysis parity remain release work. MSD webfilter is deferred until the provider restores access.

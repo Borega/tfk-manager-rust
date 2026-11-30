@@ -103,7 +103,7 @@ pub struct Inventory {
     pub incoming: Option<Source>,
     pub existing: Option<Source>,
     pub entries: Vec<Entry>,
-    pub demo: bool,
+
     pub summary: Vec<(Status, usize)>,
 }
 impl Inventory {
@@ -200,34 +200,6 @@ impl Inventory {
                 self.summary.push((status, count));
             }
         }
-    }
-
-    pub fn sample() -> Self {
-        let groups = ["classroom", "library", "staff", "tablet", "printer"];
-        let rows: Vec<_> = (0..10000usize)
-            .map(|id| Lease {
-                name: format!("{}-{:04}", groups[id % 5], id / 5 + 1),
-                ip: Ipv4Addr::new(10, 42, (id / 254) as u8, (id % 254 + 1) as u8),
-                mac: format!("02:00:42:00:{:02X}:{:02X}", id / 256, id % 256),
-            })
-            .collect();
-        let mut old = rows[3..].to_vec();
-        old[0].name = "tablet-spare".into();
-        let mut result = Self {
-            incoming: Some(Source {
-                label: "Sample inventory".into(),
-                rows,
-            }),
-            existing: Some(Source {
-                label: "Sample export".into(),
-                rows: old,
-            }),
-            demo: true,
-            entries: Vec::new(),
-            summary: Vec::new(),
-        };
-        result.rebuild();
-        result
     }
 }
 

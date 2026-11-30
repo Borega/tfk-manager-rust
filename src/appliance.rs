@@ -1,3 +1,4 @@
+use crate::backend::{Backend, Proxy};
 use crate::conversion::{self, Action, Draft, Snapshot};
 use crate::{
     opnsense::{Dynamic, NETWORKS, Session},
@@ -15,7 +16,11 @@ use std::{
 };
 
 enum Reply {
-    Connected(Session),
+    Connected(
+        Backend,
+        Result<Snapshot, String>,
+        Result<Vec<Dynamic>, String>,
+    ),
     Inspect(Draft, Snapshot),
     ChangedSinceReview(Snapshot, String),
     Refreshed {
@@ -24,6 +29,8 @@ enum Reply {
         snapshot: Result<Snapshot, String>,
         dynamic: Result<Vec<Dynamic>, String>,
     },
+    Analysis(serde_json::Value, serde_json::Value),
+    Notice(String),
     Static(Snapshot),
     Dynamic(Vec<Dynamic>),
 }
@@ -33,8 +40,16 @@ pub struct Appliance {
     address: String,
     user: String,
     password: String,
+    cookie: String,
+    remember: bool,
+    range: (String, String, u64),
+    used: u64,
+    capacity: u64,
+    history: Option<Vec<(String, String)>>,
+    delegated: bool,
+    proxy_secret: String,
     certificate: Option<PathBuf>,
-    session: Option<Session>,
+    session: Option<Backend>,
     pending: Option<Receiver<Result<Reply, String>>>,
     message: String,
     dynamic: Vec<Dynamic>,
@@ -44,12 +59,231 @@ pub struct Appliance {
     activity: Vec<String>,
     batch_cancel: Option<Arc<AtomicBool>>,
     batch_log: String,
+    analytics: Option<(serde_json::Value, serde_json::Value)>,
+    window: usize,
+    last_update: Option<std::time::Instant>,
+    auto_refresh: bool,
 }
 impl Appliance {
+    fn update_range(&mut self) {
+        use std::{collections::HashSet, net::Ipv4Addr};
+        self.capacity = 0;
+        let (Ok(start), Ok(end)) = (
+            self.range.0.trim().parse::<Ipv4Addr>(),
+            self.range.1.trim().parse::<Ipv4Addr>(),
+        ) else {
+            return;
+        };
+        let Some(s) = &self.snapshot else {
+            return;
+        };
+        if end < start {
+            return;
+        }
+        self.capacity = u64::from(u32::from(end)) - u64::from(u32::from(start)) + 1;
+        self.used = s.managed[0]
+            .iter()
+            .map(|l| l.ip)
+            .chain(
+                self.dynamic
+                    .iter()
+                    .filter(|l| l.iface == NETWORKS[0])
+                    .filter_map(|l| l.ip.parse().ok()),
+            )
+            .filter(|ip| (start..=end).contains(ip))
+            .collect::<HashSet<_>>()
+            .len() as u64;
+        if self.used > self.range.2 {
+            self.range.2 = self.used;
+            if let Err(e) = self.save_range() {
+                self.message = e;
+            }
+        }
+    }
+    fn save_range(&self) -> Result<(), String> {
+        crate::profile::write(
+            "range.json",
+            &serde_json::json!({"greenIpRangeStart":self.range.0,"greenIpRangeEnd":self.range.1,"greenIpRangePeakUsed":self.range.2}),
+        )
+    }
+    pub fn range_ui(&mut self, ui: &mut Ui) {
+        ui.heading("Grünes Netz address usage");
+        if self.capacity > 0 {
+            ui.label(format!(
+                "{} / {} addresses in use · peak {}",
+                self.used, self.capacity, self.range.2
+            ));
+        }
+        ui.collapsing("Address range", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("From");
+                ui.text_edit_singleline(&mut self.range.0);
+                ui.label("To");
+                ui.text_edit_singleline(&mut self.range.1);
+                if ui.button("Save range").clicked() {
+                    self.range.2 = 0;
+                    self.update_range();
+                    self.message = if self.capacity == 0 {
+                        "Check the IPv4 range and load leases.".into()
+                    } else {
+                        self.save_range().err().unwrap_or_default()
+                    };
+                }
+            });
+        });
+    }
+    pub fn history_ui(&mut self, ui: &mut Ui) {
+        ui.heading("Run history");
+        if ui.button("Reload history").clicked() {
+            self.history = None;
+        }
+        let rows = self.history.get_or_insert_with(crate::profile::history);
+        if rows.is_empty() {
+            ui.label("No recorded runs.");
+        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (i, (date, text)) in rows.iter().enumerate() {
+                egui::CollapsingHeader::new(date).id_salt(i).show(ui, |ui| {
+                    ui.label(text);
+                });
+            }
+        });
+    }
+    pub fn connection_status(&self) -> &str {
+        &self.message
+    }
+    pub fn tick(&mut self, ctx: &egui::Context, reviewing: bool) {
+        if !self.auto_refresh || reviewing || self.pending.is_some() || self.draft.is_some() {
+            return;
+        }
+        let Some(s) = self.session.clone() else {
+            return;
+        };
+        let interval = std::time::Duration::from_secs(60);
+        let elapsed = self.last_update.map(|t| t.elapsed()).unwrap_or_default();
+        if elapsed >= interval {
+            self.last_update = Some(std::time::Instant::now());
+            self.run(ctx.clone(), "Refreshing live leases…", move || {
+                Ok(Self::refresh_after(
+                    &s,
+                    "Refreshed live leases.".into(),
+                    false,
+                ))
+            });
+        } else {
+            ctx.request_repaint_after(interval - elapsed);
+        }
+    }
+    pub fn analytics_ui(&mut self, ui: &mut Ui) {
+        self.range_ui(ui);
+        let Some(Backend::Delegated(p)) = self.session.clone() else {
+            return;
+        };
+        ui.separator();
+        ui.heading("Server analysis");
+        ui.horizontal(|ui| {
+            for (i, label) in ["24 hours", "7 days", "30 days"].iter().enumerate() {
+                ui.selectable_value(&mut self.window, i, *label);
+            }
+            if ui
+                .add_enabled(self.pending.is_none(), egui::Button::new("Load dashboard"))
+                .clicked()
+            {
+                let hours = [24, 168, 720][self.window];
+                self.run(ui.ctx().clone(), "Loading server analysis…", move || {
+                    p.analysis(hours).map(|(d, h)| Reply::Analysis(d, h))
+                });
+            }
+        });
+        ui.label(&self.message);
+        if let Some((dashboard, health)) = &self.analytics {
+            let w = &dashboard["window"];
+            ui.label(format!(
+                "{} events · {} — {}",
+                w["eventCount"],
+                w["startAt"].as_str().unwrap_or(""),
+                w["endAt"].as_str().unwrap_or("")
+            ));
+            if let Some(sources) = health["data"]["sources"].as_array() {
+                ui.horizontal_wrapped(|ui| {
+                    for s in sources {
+                        ui.label(format!(
+                            "{} · {}",
+                            s["sourceKey"].as_str().unwrap_or(""),
+                            s["state"].as_str().unwrap_or("")
+                        ));
+                    }
+                });
+            }
+            if let Some(figures) = dashboard["dashboards"].as_object() {
+                for figure in figures.values() {
+                    ui.collapsing(
+                        figure["layout"]["title"].as_str().unwrap_or("Series"),
+                        |ui| {
+                            if let Some(traces) = figure["data"].as_array() {
+                                for t in traces {
+                                    if let (Some(x), Some(y)) =
+                                        (t["x"].as_array(), t["y"].as_array())
+                                    {
+                                        let max =
+                                            y.iter().filter_map(|v| v.as_f64()).fold(1.0, f64::max);
+                                        egui::ScrollArea::vertical()
+                                            .id_salt(figure["layout"]["title"].as_str())
+                                            .max_height(150.0)
+                                            .show(ui, |ui| {
+                                                for (label, v) in x.iter().zip(y) {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(label.as_str().unwrap_or(""));
+                                                        ui.add(
+                                                            egui::ProgressBar::new(
+                                                                (v.as_f64().unwrap_or(0.0) / max)
+                                                                    as f32,
+                                                            )
+                                                            .text(v.to_string()),
+                                                        );
+                                                    });
+                                                }
+                                            });
+                                    }
+                                }
+                            }
+                        },
+                    );
+                }
+            }
+        }
+    }
+    pub fn session(&self) -> Option<&Backend> {
+        self.session.as_ref()
+    }
+    fn connected(session: Backend) -> Reply {
+        let leases = session.reservation_snapshot();
+        let dynamic = session.dynamic_leases();
+        Reply::Connected(session, leases, dynamic)
+    }
+    pub fn restore(&mut self, ctx: egui::Context) {
+        self.range = crate::profile::green_range();
+        if let Some(saved) = crate::profile::Saved::load() {
+            self.address = saved.address.clone();
+            self.user = saved.username.clone();
+            self.certificate = saved.certificate.clone();
+            self.run(ctx, "Loading live OPNsense data…", move || {
+                let password = saved.password()?;
+                Session::login(
+                    &saved.address,
+                    &saved.username,
+                    &password,
+                    saved.certificate.as_deref(),
+                )
+                .map(Backend::Direct)
+                .map(Self::connected)
+            });
+        }
+    }
     pub fn batch_destination(&self) -> Option<&str> {
         self.session
             .as_ref()
-            .filter(|_| self.pending.is_none() && self.draft.is_none())
+            .filter(|s| s.writable() && self.pending.is_none() && self.draft.is_none())
             .map(|_| self.address.as_str())
     }
     pub fn start_batch(&mut self, ctx: egui::Context, batch: crate::bulk::Batch) {
@@ -63,7 +297,7 @@ impl Appliance {
         self.run(ctx, "Applying selected static changes…", move || {
             let before = session.reservation_snapshot()?;
             let report = batch.execute(&before.managed[batch.network], &cancel, |change| {
-                session.apply_reservation(change)
+                session.apply(change, false)
             });
             Ok(Self::refresh_after(
                 &session,
@@ -124,6 +358,11 @@ impl Appliance {
         self.pending = None;
         self.message = match reply {
             Err(e) => e,
+            Ok(Reply::Analysis(data, health)) => {
+                self.analytics = Some((data, health));
+                "Loaded server analysis.".into()
+            }
+            Ok(Reply::Notice(msg)) => msg,
             Ok(Reply::Inspect(draft, snapshot)) => {
                 self.draft = Some(draft);
                 self.snapshot = Some(snapshot);
@@ -142,6 +381,10 @@ impl Appliance {
                 self.draft = None;
                 if published {
                     self.activity.push(message.clone());
+                    self.history = None;
+                    if let Err(e) = crate::profile::record_history(&message) {
+                        message.push_str(&format!(" · History save failed: {e}"));
+                    }
                 }
                 match snapshot {
                     Ok(s) => {
@@ -159,9 +402,30 @@ impl Appliance {
                 }
                 message
             }
-            Ok(Reply::Connected(session)) => {
+            Ok(Reply::Connected(session, static_rows, dynamic)) => {
                 self.session = Some(session);
-                "Signed in to OPNsense.".into()
+                self.last_update = Some(std::time::Instant::now());
+                let mut summary = vec!["Connected to OPNsense".to_owned()];
+                match static_rows {
+                    Ok(s) => {
+                        summary.push(format!(
+                            "{} / {} static",
+                            s.managed[0].len(),
+                            s.managed[1].len()
+                        ));
+                        workspace.set_appliance_snapshot(s.managed.clone(), &self.address);
+                        self.snapshot = Some(s);
+                    }
+                    Err(e) => summary.push(format!("Static leases: {e}")),
+                }
+                match dynamic {
+                    Ok(rows) => {
+                        summary.push(format!("{} dynamic", rows.len()));
+                        self.dynamic = rows;
+                    }
+                    Err(e) => summary.push(format!("Dynamic leases: {e}")),
+                }
+                summary.join(" · ")
             }
             Ok(Reply::Static(snapshot)) => {
                 let rows = snapshot.managed.clone();
@@ -180,11 +444,12 @@ impl Appliance {
                 msg
             }
         };
+        self.update_range();
         if self.batch_cancel.take().is_some() {
             self.batch_log = self.message.clone();
         }
     }
-    fn refresh_after(session: &Session, message: String, published: bool) -> Reply {
+    fn refresh_after(session: &Backend, message: String, published: bool) -> Reply {
         Reply::Refreshed {
             message,
             published,
@@ -199,20 +464,38 @@ impl Appliance {
         };
         let mut selected = None;
         let mut cancel = false;
+        let width = (ui.ctx().content_rect().width() - 64.0).clamp(240.0, 560.0);
         egui::Window::new("Move dynamic lease to static")
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
+            .default_width(width)
             .show(ui.ctx(), |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 8.0;
                 ui.add_enabled_ui(self.pending.is_none(), |ui| {
-                    ui.strong(format!("{}    ·    {}", NETWORKS[draft.network], draft.mac));
-                    egui::Grid::new("move-fields").show(ui, |ui| {
-                        ui.label("Hostname");
-                        ui.text_edit_singleline(&mut draft.name);
-                        ui.end_row();
-                        ui.label("IPv4 address");
-                        ui.text_edit_singleline(&mut draft.ip);
-                        ui.end_row();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(NETWORKS[draft.network]);
+                        ui.monospace(&draft.mac);
                     });
+                    ui.separator();
+                    let hostname = ui.label("Hostname");
+                    ui.add_sized(
+                        [width, 32.0],
+                        egui::TextEdit::singleline(&mut draft.name)
+                            .desired_width(width)
+                            .font(egui::FontId::proportional(16.0)),
+                    )
+                    .labelled_by(hostname.id);
+                    let ip = ui.label("IPv4 address");
+                    ui.add_sized(
+                        [width, 32.0],
+                        egui::TextEdit::singleline(&mut draft.ip)
+                            .desired_width(width)
+                            .font(egui::FontId::monospace(16.0)),
+                    )
+                    .labelled_by(ip.id);
+                    ui.add_space(4.0);
                     let report = conversion::review(draft, snapshot);
                     let mut suggestion_name = None;
                     let mut suggestion_ip = None;
@@ -301,7 +584,7 @@ impl Appliance {
                         Ok(change) => change,
                         Err(e) => return Ok(Reply::ChangedSinceReview(fresh, e)),
                     };
-                    match session.apply_reservation(&change) {
+                    match session.apply(&change, true) {
                         Ok(()) => Ok(Self::refresh_after(&session, change.description, true)),
                         Err(e) => Ok(Self::refresh_after(&session, e.to_string(), false)),
                     }
@@ -323,7 +606,7 @@ impl Appliance {
         ui.add_space(8.0);
         card().show(ui, |ui| {
             if let Some(session) = self.session.clone() {
-                ui.strong(&self.address);
+                ui.strong(&self.address);ui.checkbox(&mut self.auto_refresh,"Refresh leases every minute");
                 ui.label(format!("Signed in as {}", self.user));
                 ui.add_enabled_ui(self.pending.is_none() && self.draft.is_none(), |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -336,8 +619,9 @@ impl Appliance {
                             self.run(ui.ctx().clone(), "Loading dynamic leases…", move || {
                                 session.dynamic_leases().map(Reply::Dynamic)
                             });
-                        } else if ui.button("Disconnect").clicked() {
-                            self.session = None;
+                        } else if let Backend::Direct(s)=&session && ui.button("Discover API account").clicked(){
+                            let s=s.clone();self.run(ui.ctx().clone(),"Checking API account…",move||s.discover_api_account().map(Reply::Notice));                        } else if ui.button("Disconnect").clicked() {
+                            self.session = None;self.analytics=None;self.last_update=None;
                             self.dynamic.clear();
                             self.snapshot = None;
                             self.activity.clear();
@@ -347,10 +631,45 @@ impl Appliance {
                 });
             } else {
                 ui.add_enabled_ui(self.pending.is_none() && self.draft.is_none(), |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(!self.delegated, "Direct appliance")
+                            .clicked()
+                            && self.delegated
+                        {
+                            self.delegated = false;
+                            self.password.clear();
+                            self.proxy_secret.clear();
+                            let saved = crate::profile::Saved::load();
+                            self.address = saved
+                                .as_ref()
+                                .map(|s| s.address.clone())
+                                .unwrap_or_default();
+                            self.user = saved.map(|s| s.username).unwrap_or_default();
+                        }
+                        if ui
+                            .selectable_label(self.delegated, "Delegated server")
+                            .clicked()
+                            && !self.delegated
+                        {
+                            self.delegated = true;
+                            self.password.clear();
+                            self.address.clear();
+                            self.user.clear();
+                            if let Some((url, user)) = crate::profile::server() {
+                                self.address = url;
+                                self.user = user;
+                            }
+                        }
+                    });
                     egui::Grid::new("opnsense-login")
                         .spacing([14.0, 8.0])
                         .show(ui, |ui| {
-                            ui.label("Appliance URL");
+                            ui.label(if self.delegated {
+                                "Server URL"
+                            } else {
+                                "Appliance URL"
+                            });
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.address)
                                     .hint_text("https://firewall:port"),
@@ -362,7 +681,16 @@ impl Appliance {
                             ui.label("Password");
                             ui.add(egui::TextEdit::singleline(&mut self.password).password(true));
                             ui.end_row();
-                            ui.label("Certificate trust");
+                            if self.delegated {
+                                ui.label("Proxy shared secret");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.proxy_secret)
+                                        .password(true),
+                                );
+                                ui.end_row();
+                                return;
+                            }
+                            ui.label("Session cookie (optional)");ui.add(egui::TextEdit::singleline(&mut self.cookie).password(true));ui.end_row();                            ui.label("Certificate trust");
                             ui.horizontal(|ui| {
                                 let title = self
                                     .certificate
@@ -372,10 +700,10 @@ impl Appliance {
                                     .unwrap_or("System trust".into());
                                 if ui
                                     .button(title)
-                                    .on_hover_text("Select a trusted PEM certificate")
+                                    .on_hover_text("Select a trusted PEM CA or exact appliance certificate in DER format")
                                     .clicked()
                                     && let Some(p) = rfd::FileDialog::new()
-                                        .add_filter("PEM certificate", &["pem", "crt"])
+                                        .add_filter("PEM certificate", &["pem", "crt", "der"])
                                         .pick_file()
                                 {
                                     self.certificate = Some(p);
@@ -386,11 +714,12 @@ impl Appliance {
                             });
                             ui.end_row();
                         });
+                    if !self.delegated{ui.checkbox(&mut self.remember,"Remember this connection in the OS credential store");}
                     if ui
                         .add_enabled(
                             !self.address.trim().is_empty()
-                                && !self.user.trim().is_empty()
-                                && !self.password.is_empty(),
+                                && ((!self.user.trim().is_empty() && !self.password.is_empty()) || (!self.delegated && !self.cookie.is_empty()))
+                                && (!self.delegated || !self.proxy_secret.is_empty()),
                             egui::Button::new("Sign in"),
                         )
                         .clicked()
@@ -399,9 +728,17 @@ impl Appliance {
                         let user = self.user.clone();
                         let password = std::mem::take(&mut self.password);
                         let ca = self.certificate.clone();
+                        let delegated = self.delegated;let remember=self.remember;
+                        let secret = std::mem::take(&mut self.proxy_secret);
                         self.run(ui.ctx().clone(), "Signing in…", move || {
-                            Session::login(&address, &user, &password, ca.as_deref())
-                                .map(Reply::Connected)
+                            if delegated {
+                                return Proxy::login(&address, &user, &password, secret)
+                                    .map(Backend::Delegated)
+                                    .map(Self::connected);
+                            }
+                            let session=Session::login(&address,&user,&password,ca.as_deref())?;
+                            if remember{crate::profile::Saved::remember(&address,&user,&password,ca)?;}
+                            Ok(Self::connected(Backend::Direct(session)))
                         });
                     }
                 });
@@ -515,7 +852,7 @@ impl Appliance {
                 ui.set_min_width(1050.0);
                 TableBuilder::new(ui)
                     .striped(true)
-                    .column(Column::exact(60.0))
+                    .column(Column::exact(86.0))
                     .column(Column::initial(100.0))
                     .column(Column::remainder().at_least(140.0).clip(true))
                     .column(Column::initial(140.0))

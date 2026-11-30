@@ -71,7 +71,7 @@ pub struct Review {
     choices: Vec<Choice>,
     confirmed: bool,
     dry_run: bool,
-    demo: bool,
+
     baseline: Vec<Lease>,
     pub message: String,
 }
@@ -118,7 +118,7 @@ impl Review {
             choices,
             confirmed: false,
             dry_run: true,
-            demo: book.demo,
+
             baseline: book
                 .existing
                 .as_ref()
@@ -194,11 +194,11 @@ impl Review {
                         }
                     }
                 });
-                if self.demo || live.is_none() {
+                if live.is_none() {
                     self.dry_run = true;
                     self.confirmed = false;
                 }
-                ui.add_enabled_ui(!self.demo && live.is_some(), |ui| {
+                ui.add_enabled_ui(live.is_some(), |ui| {
                     if ui.checkbox(&mut self.dry_run, "Dry run").changed() {
                         self.confirmed = false;
                         self.message.clear();

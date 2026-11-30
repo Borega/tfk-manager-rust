@@ -4,11 +4,20 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
 csv = "1.4.0"
+dirs = "6"
 eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "accesskit", "clipboard"] }
 egui_extras = { version = "0.37", default-features = false }
+hmac = "0.12.1"
+keyring = "2.3"
 regex = "1.13.2"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "cookies", "json", "native-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "cookies", "json", "native-tls", "rustls-tls"] }
 rfd = "0.18.0"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 scraper = "0.29.0"
 serde_json = "1.0.154"
+sha2 = "0.10.9"
+tempfile = "3.23.0"
+tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+uuid = { version = "1.18.1", features = ["v4"] }
