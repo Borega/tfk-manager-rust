@@ -80,6 +80,7 @@ pub struct Batch {
     pub operations: Vec<Operation>,
 }
 pub enum Decision {
+    Preview(String),
     Close,
     Apply(Batch),
 }
@@ -168,9 +169,13 @@ impl Review {
                     for verb in ["Add", "Update", "Delete"] {
                         let group = |c: &&Choice| c.op.verb() == verb && c.blockers.is_empty();
                         let count = self.choices.iter().filter(group).count();
-                        let all = count > 0 && self.choices.iter().filter(group).all(|c| c.selected);
+                        let all =
+                            count > 0 && self.choices.iter().filter(group).all(|c| c.selected);
                         let action = if all { "Clear" } else { "Select all" };
-                        if ui.add_enabled(count > 0, egui::Button::new(format!("{action} {verb}"))).clicked() {
+                        if ui
+                            .add_enabled(count > 0, egui::Button::new(format!("{action} {verb}")))
+                            .clicked()
+                        {
                             for choice in &mut self.choices {
                                 if choice.op.verb() == verb && choice.blockers.is_empty() {
                                     choice.selected = !all;
@@ -181,19 +186,28 @@ impl Review {
                         }
                     }
                 });
-                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                    for choice in &mut self.choices {
-                        if ui.checkbox(&mut choice.selected, choice.op.description()).changed() {
-                            self.confirmed = false;
-                            self.message.clear();
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        for choice in &mut self.choices {
+                            if ui
+                                .checkbox(&mut choice.selected, choice.op.description())
+                                .changed()
+                            {
+                                self.confirmed = false;
+                                self.message.clear();
+                            }
+                            for row in &choice.blockers {
+                                ui.colored_label(
+                                    egui::Color32::LIGHT_RED,
+                                    format!(
+                                        "Selecting this update also deletes {} · {} · {}",
+                                        row.name, row.ip, row.mac
+                                    ),
+                                );
+                            }
                         }
-                        for row in &choice.blockers {
-                            ui.colored_label(egui::Color32::LIGHT_RED, format!(
-                                "Selecting this update also deletes {} · {} · {}", row.name, row.ip, row.mac
-                            ));
-                        }
-                    }
-                });
+                    });
                 if live.is_none() {
                     self.dry_run = true;
                     self.confirmed = false;
@@ -205,19 +219,39 @@ impl Review {
                     }
                 });
                 if !self.dry_run {
-                    ui.label(format!("Destination: {} · {}", live.unwrap_or_default(), NETWORKS[self.network]));
+                    ui.label(format!(
+                        "Destination: {} · {}",
+                        live.unwrap_or_default(),
+                        NETWORKS[self.network]
+                    ));
                     ui.checkbox(&mut self.confirmed, "I confirm the selected changes");
                 }
-                if !self.message.is_empty() { ui.label(&self.message); }
-                let ready = self.choices.iter().any(|c| c.selected) && (self.dry_run || self.confirmed);
-                let label = if self.dry_run { "Run preview" } else { "Apply selected changes" };
+                if !self.message.is_empty() {
+                    ui.label(&self.message);
+                }
+                let ready =
+                    self.choices.iter().any(|c| c.selected) && (self.dry_run || self.confirmed);
+                let label = if self.dry_run {
+                    "Run preview"
+                } else {
+                    "Apply selected changes"
+                };
                 if ui.add_enabled(ready, egui::Button::new(label)).clicked() {
                     let batch = self.batch();
                     match batch.validate(&self.baseline) {
                         Err(e) => self.message = e,
                         Ok(()) if self.dry_run => {
-                            let counts = ["Delete","Update","Add"].map(|v| batch.operations.iter().filter(|op|op.verb()==v).count());
-                            self.message = format!("Dry run complete: {} deletions, {} updates, {} additions. No requests sent.", counts[0], counts[1], counts[2]);
+                            let lines = batch
+                                .operations
+                                .iter()
+                                .map(|op| format!("Dry run · {}", op.description()))
+                                .collect::<Vec<_>>();
+                            decision = Some(Decision::Preview(format!(
+                                "{} · {} planned changes\n{}",
+                                NETWORKS[self.network],
+                                lines.len(),
+                                lines.join("\n")
+                            )));
                         }
                         Ok(()) => decision = Some(Decision::Apply(batch)),
                     }
@@ -312,20 +346,33 @@ impl Batch {
         }
         Ok(())
     }
-    pub fn execute(
+    #[cfg(test)]
+    fn execute(
+        &self,
+        current: &[Lease],
+        cancel: &AtomicBool,
+        send: impl FnMut(&Change) -> Result<(), crate::opnsense::WriteFailure>,
+    ) -> Vec<String> {
+        let mut lines = Vec::new();
+        self.execute_with_progress(current, cancel, send, |line| lines.push(line));
+        lines
+    }
+    pub fn execute_with_progress(
         &self,
         current: &[Lease],
         cancel: &AtomicBool,
         mut send: impl FnMut(&Change) -> Result<(), crate::opnsense::WriteFailure>,
-    ) -> Vec<String> {
+        mut report: impl FnMut(String),
+    ) {
         if let Err(e) = self.validate(current) {
-            return vec![format!("Precheck stopped batch: {e}")];
+            report(format!("Precheck stopped batch: {e}"));
+            return;
         }
         let mut state = Reservations::new(current);
-        let mut report = Vec::new();
+
         for (i, op) in self.operations.iter().enumerate() {
             if cancel.load(Ordering::Acquire) {
-                report.push(format!(
+                report(format!(
                     "Cancelled before item {} of {}.",
                     i + 1,
                     self.operations.len()
@@ -333,20 +380,20 @@ impl Batch {
                 break;
             }
             if let Err(e) = state.check(op) {
-                report.push(format!("Skipped · {}: {e}", op.description()));
+                report(format!("Skipped · {}: {e}", op.description()));
                 continue;
             }
             let change = op.change(self.network);
             match send(&change) {
                 Ok(()) => {
                     state.record(op);
-                    report.push(format!("OK · {}", change.description));
+                    report(format!("OK · {}", change.description));
                 }
                 Err(crate::opnsense::WriteFailure::Rejected(e)) => {
-                    report.push(format!("Rejected · {}: {e}", change.description))
+                    report(format!("Rejected · {}: {e}", change.description))
                 }
                 Err(crate::opnsense::WriteFailure::Uncertain(e)) => {
-                    report.push(format!(
+                    report(format!(
                         "Unconfirmed · {}: {e}. {} remaining operations skipped.",
                         change.description,
                         self.operations.len() - i - 1
@@ -355,7 +402,6 @@ impl Batch {
                 }
             }
         }
-        report
     }
 }
 
@@ -390,6 +436,97 @@ mod tests {
         };
         book.rebuild();
         (Review::new(&book, 1), existing)
+    }
+    #[test]
+    #[ignore = "writes and removes a disposable green reservation; requires an explicitly supplied unused TFK_TEST_RESERVATION_IP"]
+    fn live_disposable_reservation_roundtrip() {
+        let ip = std::env::var("TFK_TEST_RESERVATION_IP")
+            .expect("explicit test IP")
+            .parse()
+            .unwrap();
+        let (start, end, _) = crate::profile::green_range();
+        assert!(
+            (start.parse::<std::net::Ipv4Addr>().unwrap()..=end.parse().unwrap()).contains(&ip)
+        );
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let lease = Lease {
+            ip,
+            name: format!("tfk-test-{}", &id[..10]),
+            mac: format!(
+                "02:{}:{}:{}:{}:{}",
+                &id[..2],
+                &id[2..4],
+                &id[4..6],
+                &id[6..8],
+                &id[8..10]
+            )
+            .to_uppercase(),
+        };
+        let saved = crate::profile::Saved::load().expect("installed profile");
+        let s = crate::opnsense::Session::login(
+            &saved.address,
+            &saved.username,
+            &saved.password().unwrap(),
+            saved.certificate.as_deref(),
+        )
+        .unwrap();
+        let before = s.reservation_snapshot().unwrap();
+        let fresh = s.dynamic_leases().unwrap();
+        assert!(
+            !before
+                .managed
+                .iter()
+                .flatten()
+                .chain(&before.other)
+                .any(|l| l.ip == ip || l.name == lease.name || l.mac == lease.mac)
+                && !fresh
+                    .iter()
+                    .any(|d| d.ip == ip.to_string() || d.name == lease.name || d.mac == lease.mac),
+            "Candidate already occupied; no write sent"
+        );
+        eprintln!(
+            "Testing temporary reservation {} {} {} on lan",
+            lease.name, lease.ip, lease.mac
+        );
+        let create = s.apply_reservation(&Operation::Add(lease.clone()).change(0));
+        let mut observed = false;
+        for _ in 0..5 {
+            if s.reservation_snapshot()
+                .is_ok_and(|snap| snap.managed[0].contains(&lease))
+            {
+                observed = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        assert!(
+            observed,
+            "Could not confirm exact created record; inspect printed identity: {create:?}"
+        );
+        let deletion = s.apply_reservation(&Operation::Delete(lease.clone()).change(0));
+        for _ in 0..5 {
+            if let Ok(after) = s.reservation_snapshot()
+                && !after
+                    .managed
+                    .iter()
+                    .flatten()
+                    .chain(&after.other)
+                    .any(|l| l.ip == ip || l.mac == lease.mac || l.name == lease.name)
+            {
+                eprintln!(
+                    "Verified created record and its removal; green count {} before, {} after.",
+                    before.managed[0].len(),
+                    after.managed[0].len()
+                );
+                assert!(
+                    create.is_ok() && deletion.is_ok(),
+                    "Unexpected response despite confirmed changes: {create:?}, {deletion:?}"
+                );
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        panic!("Cleanup not confirmed: {deletion:?}");
     }
     #[test]
     fn only_selected_conflicts_force_deletions_before_updates() {

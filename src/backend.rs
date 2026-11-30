@@ -11,6 +11,13 @@ use std::{
     time::Duration,
 };
 
+pub struct ServerAnalysis {
+    pub dashboard: Value,
+    pub health: Value,
+    pub trends: Value,
+    pub events: Value,
+}
+
 struct Tokens {
     access: String,
     refresh: String,
@@ -22,6 +29,7 @@ pub struct Proxy {
     tokens: Arc<Mutex<Tokens>>,
     secret: Arc<String>,
     pub admin: bool,
+    saved_user: Option<String>,
 }
 fn tokens(v: &Value) -> Result<Tokens, String> {
     Ok(Tokens {
@@ -50,7 +58,7 @@ fn canonical(v: &Value) -> String {
     out
 }
 impl Proxy {
-    pub fn login(url: &str, user: &str, password: &str, secret: String) -> Result<Self, String> {
+    fn connection(url: &str) -> Result<(Url, Client), String> {
         let base = Url::parse(url.trim()).map_err(|_| "Invalid server URL")?;
         if base.scheme() != "https"
             && !(base.scheme() == "http"
@@ -63,6 +71,10 @@ impl Proxy {
             .timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| e.to_string())?;
+        Ok((base, client))
+    }
+    pub fn login(url: &str, user: &str, password: &str, secret: String) -> Result<Self, String> {
+        let (base, client) = Self::connection(url)?;
         let resp = client
             .post(base.join("/api/auth/login").unwrap())
             .json(&json!({"username":user,"password":password}))
@@ -76,7 +88,62 @@ impl Proxy {
             tokens: Arc::new(Mutex::new(tokens(&v)?)),
             secret: Arc::new(secret),
             admin: v["role"] == "admin",
+            saved_user: None,
         })
+    }
+    fn credential(base: &Url, user: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(
+            "tfk-manager-native-server",
+            &format!("{} {}", base.origin().ascii_serialization(), user),
+        )
+        .map_err(|e| e.to_string())
+    }
+    fn persist(&self, user: &str, tokens: &Tokens) -> Result<(), String> {
+        Self::credential(&self.base, user)?
+            .set_password(
+                &json!({
+                    "refresh": tokens.refresh, "secret": self.secret.as_str(), "admin": self.admin
+                })
+                .to_string(),
+            )
+            .map_err(|e| e.to_string())
+    }
+    pub fn remember(&mut self, user: &str) -> Result<(), String> {
+        self.persist(user, &self.tokens.lock().unwrap())?;
+        crate::profile::write(
+            "server.json",
+            &json!({"address": self.base.as_str(), "username": user}),
+        )?;
+        self.saved_user = Some(user.into());
+        Ok(())
+    }
+    pub fn restore(url: &str, user: &str) -> Result<Self, String> {
+        let (base, client) = Self::connection(url)?;
+        let value = Self::credential(&base, user)?
+            .get_password()
+            .map_err(|_| "Saved server credentials unavailable. Sign in again.")?;
+        let data: Value = serde_json::from_str(&value).map_err(|_| "Invalid saved session")?;
+        let proxy = Self {
+            base,
+            client,
+            admin: data["admin"] == true,
+            saved_user: Some(user.into()),
+            secret: Arc::new(
+                data["secret"]
+                    .as_str()
+                    .ok_or("Missing saved secret")?
+                    .into(),
+            ),
+            tokens: Arc::new(Mutex::new(Tokens {
+                access: String::new(),
+                refresh: data["refresh"]
+                    .as_str()
+                    .ok_or("Missing saved refresh token")?
+                    .into(),
+            })),
+        };
+        proxy.refresh("")?;
+        Ok(proxy)
     }
     fn refresh(&self, token: &str) -> Result<(), String> {
         let mut saved = self.tokens.lock().unwrap();
@@ -90,6 +157,9 @@ impl Proxy {
                 .and_then(|r| r.json())
                 .map_err(|_| "Server session expired.")?;
             *saved = tokens(&v)?;
+            if let Some(user) = &self.saved_user {
+                self.persist(user, &saved)?;
+            }
         }
         Ok(())
     }
@@ -114,7 +184,7 @@ impl Proxy {
         }
         Err("Server session expired.".into())
     }
-    pub fn analysis(&self, hours: i64) -> Result<(Value, Value), String> {
+    pub fn analysis(&self, hours: i64) -> Result<ServerAnalysis, String> {
         let end = chrono::Utc::now();
         let start = end - chrono::Duration::hours(hours);
         let window = [
@@ -122,13 +192,20 @@ impl Proxy {
             ("endAt", end.to_rfc3339()),
             (
                 "bucketGrain",
-                if hours <= 24 { "fine" } else { "coarse" }.to_owned(),
+                if hours <= 6 { "fine" } else { "coarse" }.to_owned(),
             ),
         ];
-        Ok((
-            self.get("/api/analysis/dashboard", &window)?,
-            self.get("/api/status/freshness", &[])?,
-        ))
+        let event_window = [
+            window[0].clone(),
+            window[1].clone(),
+            ("limit", "200".into()),
+        ];
+        Ok(ServerAnalysis {
+            health: self.get("/api/status/freshness", &[])?,
+            trends: self.get("/api/history/trends", &window)?,
+            events: self.get("/api/history/events", &event_window)?,
+            dashboard: self.get("/api/analysis/dashboard", &window)?,
+        })
     }
     pub fn execute(&self, op: &str, payload: Value) -> Result<Value, WriteFailure> {
         use WriteFailure::{Rejected, Uncertain};
@@ -269,7 +346,7 @@ impl Backend {
                     ("del_static_lease", false) => "deleteStaticLease",
                     _ => return Err(WriteFailure::Rejected("Unknown lease operation.".into())),
                 };
-                let mut payload = c.body.clone();
+                let mut payload = c.payload();
                 let iface = payload.as_object_mut().unwrap().remove("if").unwrap();
                 payload["iface"] = if from_dynamic {
                     match iface.as_str() {
@@ -302,10 +379,10 @@ mod tests {
         )
         .unwrap();
         assert!(!proxy.admin);
-        let (dashboard, freshness) = proxy.analysis(24).unwrap();
+        let analysis = proxy.analysis(24).unwrap();
         assert!(
-            dashboard["window"]["eventCount"].is_number()
-                && freshness["data"]["sources"].is_array()
+            analysis.dashboard["window"]["eventCount"].is_number()
+                && analysis.health["data"]["sources"].is_array()
         );
         let b = Backend::Delegated(proxy.clone());
         let s = b.reservation_snapshot().unwrap();

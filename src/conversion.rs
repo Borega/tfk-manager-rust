@@ -138,6 +138,18 @@ pub struct Change {
     pub body: serde_json::Value,
     pub description: String,
 }
+impl Change {
+    pub fn payload(&self) -> serde_json::Value {
+        let mut payload = self.body.clone();
+        // Firmware looks up stored MAC addresses using lowercase colon-separated text.
+        for key in ["mac", "oldmac"] {
+            if let Some(value) = payload[key].as_str() {
+                payload[key] = value.to_ascii_lowercase().replace('-', ":").into();
+            }
+        }
+        payload
+    }
+}
 
 pub fn prepare(draft: &Draft, action: &Action, snapshot: &Snapshot) -> Result<Change, String> {
     let mut lease = draft.lease()?;

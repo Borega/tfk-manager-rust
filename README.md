@@ -8,11 +8,11 @@ On startup the app loads its remembered direct connection, or the original TFK M
 
 System trust is the default. For a private CA, select its PEM certificate. For a known legacy appliance, select a trusted DER copy of its exact leaf certificate. This mode checks the leaf bytes and the TLS handshake signature. A changed certificate fails authentication. The installed build can also use an origin-specific certificate in its local application data directory. **Discover API account** retrieves API credentials using the authenticated GUI session and stores them in the OS credential store.
 
-**Delegated server** uses the original server login and signed proxy API. Analysts can read leases and firewall snapshots. Admins can apply changes. Enter the server URL, username, password and proxy shared secret. The server must already be running. Use HTTPS for a remote server or HTTP on loopback.
+**Delegated server** uses the original server login and signed proxy API. Analysts can read leases and firewall snapshots. Admins can apply changes. Enter the server URL, username, password and proxy shared secret. Select **Remember this connection** to restore the delegated session on startup. The refresh token and shared secret are kept in the OS credential store. The server must already be running. Use HTTPS for a remote server or HTTP on loopback.
 
 ## Lease management
 
-Grünes Netz maps to `lan` and BYOD to `opt4`. Open or paste a semicolon-separated incoming inventory to compare it with a live snapshot or a previous export. Each VLAN has independent inputs. Search by hostname, IP or MAC, sort by IP, inspect conflicts and export the review. The OPNsense page also exports appliance-format static and dynamic CSVs.
+Grünes Netz maps to `lan` and BYOD to `opt4`. Open or paste a semicolon-separated incoming inventory to compare it with a live snapshot or a previous export. Each VLAN has independent inputs. Review ignored row numbers and reasons, then acknowledge them to run the batch with valid rows. Search by hostname, IP or MAC, sort by IP, inspect conflicts and export the review. The OPNsense page also exports appliance-format static and dynamic CSVs.
 
 **Review batch** supports add, update, skip, delete and secondary-conflict deletion. Dry run is the default. Live application rechecks the selected VLAN, processes deletions before updates and additions, records per-row outcomes and refreshes the leases. Cancellation stops remaining requests.
 
@@ -20,13 +20,17 @@ In **OPNsense → Dynamic leases**, select **Move…** for a supported VLAN. Rev
 
 ## Monitoring
 
-- **Firewall log** starts or stops the authenticated live stream. Delegated mode uses the server's firewall snapshot operation. Filter by action or search the most recent 2,000 events.
+- **Firewall log** starts or stops the authenticated live stream. Delegated mode uses the server's firewall snapshot operation. Filter by action or search the most recent 500 events.
 - **Network activity** shows the Grünes Netz address range, current and peak usage, and the distribution of firewall actions. With a delegated session it can load a historical dashboard and source freshness for the last day, week or month.
 - **Run history** loads the original application's run records and native operation results. New records are written to the native application's data directory.
-- Enable the one-minute lease refresh on the OPNsense screen for periodic reads.
+- Network activity refreshes leases automatically. The OPNsense screen also offers background refresh. Failed reads and stalled firewall streams retry with backoff.
 
 ## Verification and release
 
-Run `cargo test --release --locked` and `cargo clippy --release --locked --all-targets -- -D warnings`. Two ignored tests make explicit read-only live checks. The direct test uses the installed profile. The delegated test expects an analyst test login through the TFK_TEST_SERVER, TFK_TEST_USER, TFK_TEST_PASSWORD and TFK_TEST_SECRET environment variables. Production writes require separate verification.
+Run `cargo test --release --locked` and `cargo clippy --release --locked --all-targets -- -D warnings`. Two opt-in tests make read-only live checks. The direct test uses the installed profile. The delegated test expects an analyst test login through the TFK_TEST_SERVER, TFK_TEST_USER, TFK_TEST_PASSWORD and TFK_TEST_SECRET environment variables. The separate ignored write test requires an explicitly supplied unused TFK_TEST_RESERVATION_IP inside the configured Grünes Netz range. It creates a disposable reservation, reads it back, deletes it and checks for removal.
 
-Windows direct and delegated read paths have been exercised with live data. The Mac build has a CI job and awaits execution on macOS. Signed installers, upgrade distribution and full legacy UI/analysis parity remain release work. MSD webfilter is deferred until the provider restores access.
+Windows direct reads, delegated reads and a disposable direct create/read/delete round trip have been exercised with live data. The Mac build awaits verification on macOS. MSD webfilter is deferred until the provider restores access.
+
+The Windows installer is built with NSIS. The macOS packaging script combines Intel and Apple Silicon binaries into one application and produces a package installer. The app checks for updates at startup and in Settings. It verifies the release manifest against the original publisher's public key and verifies the installer digest before opening it.
+
+The release workflow stages a draft for a version tag matching Cargo.toml. It requires the existing updater signing secrets and generates manifests for native and legacy clients. Legacy clients check the original repository's latest release. Distribution requires publication on that feed. Platform signing and notarization require the publisher's platform credentials.

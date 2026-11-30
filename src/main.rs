@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod analysis;
 mod appliance;
 mod backend;
 mod bulk;
@@ -9,6 +10,7 @@ mod inventory;
 mod opnsense;
 mod pin;
 mod profile;
+mod update;
 mod workspace;
 use egui::{Color32, RichText};
 
@@ -32,6 +34,7 @@ struct Desktop {
     workspace: Workspace,
     firewall: firewall::Firewall,
     startup: bool,
+    update: update::Update,
 }
 
 impl Default for Desktop {
@@ -42,15 +45,18 @@ impl Default for Desktop {
             workspace: Workspace::default(),
             firewall: Default::default(),
             startup: true,
+            update: Default::default(),
         }
     }
 }
 
 impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.update.poll(ui.ctx());
         self.appliance.poll(&mut self.workspace);
         if self.startup {
             self.startup = false;
+            self.update.check_on_startup(ui.ctx().clone());
             self.appliance.restore(ui.ctx().clone());
         }
         if std::mem::take(&mut self.appliance.open_settings) {
@@ -61,7 +67,11 @@ impl eframe::App for Desktop {
             self.firewall.reset();
         }
         self.firewall.poll(ui.ctx());
-        self.appliance.tick(ui.ctx(), self.workspace.reviewing());
+        self.appliance.tick(
+            ui.ctx(),
+            self.workspace.reviewing(),
+            self.page == Page::Activity,
+        );
         egui::Panel::left("navigation")
             .exact_size(170.0)
             .resizable(false)
@@ -111,9 +121,12 @@ impl eframe::App for Desktop {
                         Color32::TRANSPARENT
                     })
                     .min_size(egui::vec2(ui.available_width(), 34.0));
-                    if ui.add(button).clicked() {
+                    if ui.add_enabled(!self.update.installing(), button).clicked() {
                         self.page = page;
                     }
+                }
+                if self.update.available() && ui.button("Update available").clicked() {
+                    self.page = Page::Settings;
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.label(
@@ -137,11 +150,15 @@ impl eframe::App for Desktop {
                 Page::Appliance => self.appliance.show(ui),
                 Page::Firewall => self.firewall.show(ui, self.appliance.session(), false),
                 Page::Activity => {
-                    self.appliance.analytics_ui(ui);
-                    self.firewall.show(ui, self.appliance.session(), true);
+                    egui::ScrollArea::vertical()
+                        .show(ui, |ui| {
+                            self.appliance.analytics_ui(ui, &self.firewall);
+                            self.firewall.show(ui, self.appliance.session(), true);
+                        })
+                        .inner
                 }
                 Page::History => self.appliance.history_ui(ui),
-                Page::Settings => self.appliance.settings(ui),
+                Page::Settings => self.appliance.settings(ui, &mut self.update),
             });
     }
 }

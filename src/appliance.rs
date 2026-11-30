@@ -20,6 +20,7 @@ enum Reply {
         Backend,
         Result<Snapshot, String>,
         Result<Vec<Dynamic>, String>,
+        Option<String>,
     ),
     Inspect(Draft, Snapshot),
     ChangedSinceReview(Snapshot, String),
@@ -29,7 +30,8 @@ enum Reply {
         snapshot: Result<Snapshot, String>,
         dynamic: Result<Vec<Dynamic>, String>,
     },
-    Analysis(serde_json::Value, serde_json::Value),
+    Analysis(Box<crate::backend::ServerAnalysis>),
+    AnalysisFallback(String),
     Notice(String),
     Static(Snapshot),
     Dynamic(Vec<Dynamic>),
@@ -52,6 +54,11 @@ pub struct Appliance {
     history: Option<Vec<(String, String)>>,
     delegated: bool,
     proxy_secret: String,
+    api_account: [String; 3],
+    keep_entered_port: bool,
+    lease_failures: u32,
+    lease_delay: std::time::Duration,
+    lease_success: Option<std::time::Instant>,
     certificate: Option<PathBuf>,
     session: Option<Backend>,
     pending: Option<Receiver<Result<Reply, String>>>,
@@ -63,12 +70,30 @@ pub struct Appliance {
     activity: Vec<String>,
     batch_cancel: Option<Arc<AtomicBool>>,
     batch_log: String,
-    analytics: Option<(serde_json::Value, serde_json::Value)>,
+    progress: Option<Receiver<String>>,
+    analytics: Option<Box<crate::backend::ServerAnalysis>>,
     window: usize,
+    dashboard_due: Option<std::time::Instant>,
+    dashboard_failures: u32,
     last_update: Option<std::time::Instant>,
     auto_refresh: bool,
 }
 impl Appliance {
+    fn schedule_leases(&mut self, success: bool) {
+        use std::time::{Duration, Instant};
+        self.last_update = Some(Instant::now());
+        let seconds = if success {
+            self.lease_success = self.last_update;
+            self.lease_failures = 0;
+            120
+        } else {
+            let delay = (10u64 << self.lease_failures.min(5)).min(180);
+            self.lease_failures = self.lease_failures.saturating_add(1);
+            delay
+        };
+        let jitter = u64::from(uuid::Uuid::new_v4().as_bytes()[0]) * 300 / 255;
+        self.lease_delay = Duration::from_millis(seconds * (850 + jitter));
+    }
     fn update_range(&mut self) {
         use std::{collections::HashSet, net::Ipv4Addr};
         self.capacity = 0;
@@ -148,6 +173,14 @@ impl Appliance {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (i, (date, text)) in rows.iter().enumerate() {
                 egui::CollapsingHeader::new(date).id_salt(i).show(ui, |ui| {
+                    if ui.button("Export run log…").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .set_file_name("run-log.txt")
+                            .save_file()
+                        && let Err(error) = std::fs::write(path, format!("{date}\n{text}\n"))
+                    {
+                        self.message = format!("Could not export log: {error}");
+                    }
                     ui.label(text);
                 });
             }
@@ -156,14 +189,18 @@ impl Appliance {
     pub fn connection_status(&self) -> &str {
         &self.message
     }
-    pub fn tick(&mut self, ctx: &egui::Context, reviewing: bool) {
-        if !self.auto_refresh || reviewing || self.pending.is_some() || self.draft.is_some() {
+    pub fn tick(&mut self, ctx: &egui::Context, reviewing: bool, analysis: bool) {
+        if !(self.auto_refresh || analysis)
+            || reviewing
+            || self.pending.is_some()
+            || self.draft.is_some()
+        {
             return;
         }
         let Some(s) = self.session.clone() else {
             return;
         };
-        let interval = std::time::Duration::from_secs(60);
+        let interval = self.lease_delay;
         let elapsed = self.last_update.map(|t| t.elapsed()).unwrap_or_default();
         if elapsed >= interval {
             self.last_update = Some(std::time::Instant::now());
@@ -178,29 +215,93 @@ impl Appliance {
             ctx.request_repaint_after(interval - elapsed);
         }
     }
-    pub fn analytics_ui(&mut self, ui: &mut Ui) {
+    pub fn analytics_ui(&mut self, ui: &mut Ui, firewall: &crate::firewall::Firewall) {
+        crate::analysis::show(ui, self.snapshot.as_ref(), &self.dynamic, firewall);
         self.range_ui(ui);
         let Some(Backend::Delegated(p)) = self.session.clone() else {
             return;
         };
         ui.separator();
         ui.heading("Server analysis");
+        let mut now = false;
         ui.horizontal(|ui| {
-            for (i, label) in ["24 hours", "7 days", "30 days"].iter().enumerate() {
-                ui.selectable_value(&mut self.window, i, *label);
-            }
-            if ui
-                .add_enabled(self.pending.is_none(), egui::Button::new("Load dashboard"))
-                .clicked()
+            for (i, label) in ["1 hour", "6 hours", "24 hours", "7 days", "30 days"]
+                .iter()
+                .enumerate()
             {
-                let hours = [24, 168, 720][self.window];
-                self.run(ui.ctx().clone(), "Loading server analysis…", move || {
-                    p.analysis(hours).map(|(d, h)| Reply::Analysis(d, h))
+                if ui.selectable_value(&mut self.window, i, *label).changed() {
+                    self.analytics = None;
+                    self.dashboard_due = None;
+                }
+            }
+            now = ui
+                .add_enabled(
+                    self.pending.is_none(),
+                    egui::Button::new("Refresh dashboard"),
+                )
+                .clicked();
+        });
+        if self.pending.is_none()
+            && (now
+                || self
+                    .dashboard_due
+                    .is_none_or(|t| t <= std::time::Instant::now()))
+        {
+            let hours = [1, 6, 24, 168, 720][self.window];
+            self.run(ui.ctx().clone(), "Loading server analysis…", move || {
+                Ok(match p.analysis(hours) {
+                    Ok(result) => Reply::Analysis(Box::new(result)),
+                    Err(e) => Reply::AnalysisFallback(e),
+                })
+            });
+        }
+        if let Some(t) = self.dashboard_due
+            && t > std::time::Instant::now()
+        {
+            ui.ctx()
+                .request_repaint_after(t.saturating_duration_since(std::time::Instant::now()));
+        }
+        ui.label(&self.message);
+        if let Some(analysis) = &self.analytics {
+            let dashboard = &analysis.dashboard;
+            let health = &analysis.health;
+            for (heading, data, fields) in [
+                (
+                    "Server trend buckets",
+                    &analysis.trends,
+                    ["bucketStart", "sourceType", "bucketGrain", "eventCount"],
+                ),
+                (
+                    "Recent server events",
+                    &analysis.events,
+                    [
+                        "occurredAt",
+                        "sourceType",
+                        "sourceEntityId",
+                        "confidenceState",
+                    ],
+                ),
+            ] {
+                ui.collapsing(heading, |ui| {
+                    if let Some(items) = data["items"].as_array() {
+                        if items.is_empty() {
+                            ui.label("No records in this time window.");
+                        }
+                        egui::ScrollArea::vertical()
+                            .id_salt(heading)
+                            .max_height(180.0)
+                            .show(ui, |ui| {
+                                for item in items {
+                                    let cells = fields.map(|field| match &item[field] {
+                                        serde_json::Value::String(value) => value.clone(),
+                                        other => other.to_string(),
+                                    });
+                                    ui.label(cells.join(" · "));
+                                }
+                            });
+                    }
                 });
             }
-        });
-        ui.label(&self.message);
-        if let Some((dashboard, health)) = &self.analytics {
             let w = &dashboard["window"];
             ui.label(format!(
                 "{} events · {} — {}",
@@ -263,11 +364,33 @@ impl Appliance {
     fn connected(session: Backend) -> Reply {
         let leases = session.reservation_snapshot();
         let dynamic = session.dynamic_leases();
-        Reply::Connected(session, leases, dynamic)
+        let api_status = if let Backend::Direct(s) = &session {
+            match s.api_account() {
+                Ok(None) => Some(
+                    s.discover_api_account()
+                        .unwrap_or_else(|e| format!("API discovery: {e}")),
+                ),
+                Err(e) => Some(format!("API credential store: {e}")),
+                Ok(Some(_)) => None,
+            }
+        } else {
+            None
+        };
+        Reply::Connected(session, leases, dynamic, api_status)
     }
     pub fn restore(&mut self, ctx: egui::Context) {
         self.range = crate::profile::green_range();
-        if let Some(saved) = crate::profile::Saved::load() {
+        if let Some((address, user)) = crate::profile::saved_server() {
+            self.address = address.clone();
+            self.user = user.clone();
+            self.delegated = true;
+            self.remember = true;
+            self.run(ctx, "Restoring delegated session…", move || {
+                Proxy::restore(&address, &user)
+                    .map(Backend::Delegated)
+                    .map(Self::connected)
+            });
+        } else if let Some(saved) = crate::profile::Saved::load() {
             self.address = saved.address.clone();
             self.user = saved.username.clone();
             self.certificate = saved.certificate.clone();
@@ -292,6 +415,14 @@ impl Appliance {
             .filter(|s| s.writable() && self.pending.is_none() && self.draft.is_none())
             .map(|_| self.active_address.as_str())
     }
+    pub fn record_preview(&mut self, report: String) {
+        self.batch_log = report;
+        if let Err(e) = crate::profile::record_history(&self.batch_log) {
+            self.batch_log
+                .push_str(&format!("\nHistory save failed: {e}"));
+        }
+        self.history = None;
+    }
     pub fn start_batch(&mut self, ctx: egui::Context, batch: crate::bulk::Batch) {
         if self.batch_destination().is_none() {
             return;
@@ -300,11 +431,22 @@ impl Appliance {
         let cancel = Arc::new(AtomicBool::new(false));
         self.batch_cancel = Some(cancel.clone());
         self.batch_log.clear();
+        let (sender, receiver) = mpsc::channel();
+        self.progress = Some(receiver);
+        let repaint = ctx.clone();
         self.run(ctx, "Applying selected static changes…", move || {
             let before = session.reservation_snapshot()?;
-            let report = batch.execute(&before.managed[batch.network], &cancel, |change| {
-                session.apply(change, false)
-            });
+            let mut report = Vec::new();
+            batch.execute_with_progress(
+                &before.managed[batch.network],
+                &cancel,
+                |change| session.apply(change, false),
+                |line| {
+                    let _ = sender.send(line.clone());
+                    report.push(line);
+                    repaint.request_repaint();
+                },
+            );
             Ok(Self::refresh_after(
                 &session,
                 format!("{} · {}", NETWORKS[batch.network], report.join("\n")),
@@ -329,7 +471,13 @@ impl Appliance {
             });
         }
         if !self.batch_log.is_empty() {
-            ui.collapsing("Last batch results", |ui| {
+            egui::CollapsingHeader::new(if self.batch_cancel.is_some() {
+                "Live batch results"
+            } else {
+                "Last batch results"
+            })
+            .default_open(true)
+            .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(160.0)
                     .show(ui, |ui| {
@@ -353,6 +501,12 @@ impl Appliance {
         });
     }
     pub fn poll(&mut self, workspace: &mut Workspace) {
+        if let Some(progress) = &self.progress {
+            for line in progress.try_iter() {
+                self.batch_log.push_str(&line);
+                self.batch_log.push('\n');
+            }
+        }
         let Some(rx) = &self.pending else {
             return;
         };
@@ -364,9 +518,22 @@ impl Appliance {
         self.pending = None;
         self.message = match reply {
             Err(e) => e,
-            Ok(Reply::Analysis(data, health)) => {
-                self.analytics = Some((data, health));
+            Ok(Reply::Analysis(data)) => {
+                self.dashboard_failures = 0;
+                self.dashboard_due =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+                self.analytics = Some(data);
                 "Loaded server analysis.".into()
+            }
+            Ok(Reply::AnalysisFallback(error)) => {
+                self.analytics = None;
+                let seconds = (12u64 << self.dashboard_failures.min(4)).min(120);
+                self.dashboard_failures = self.dashboard_failures.saturating_add(1);
+                self.dashboard_due =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(seconds));
+                format!(
+                    "Showing local lease and firewall analysis. Server dashboard unavailable: {error}. Retry in {seconds}s."
+                )
             }
             Ok(Reply::Notice(msg)) => msg,
             Ok(Reply::Inspect(draft, snapshot)) => {
@@ -384,6 +551,7 @@ impl Appliance {
                 snapshot,
                 dynamic,
             }) => {
+                self.schedule_leases(snapshot.is_ok() && dynamic.is_ok());
                 self.draft = None;
                 if published {
                     self.activity.push(message.clone());
@@ -408,17 +576,22 @@ impl Appliance {
                 }
                 message
             }
-            Ok(Reply::Connected(session, static_rows, dynamic)) => {
+            Ok(Reply::Connected(session, static_rows, dynamic, api_status)) => {
                 self.active_address = self.address.clone();
                 self.active_user = self.user.clone();
                 self.session_changed = true;
+                self.dashboard_due = None;
+                self.dashboard_failures = 0;
                 self.dynamic.clear();
                 self.snapshot = None;
                 self.analytics = None;
                 self.draft = None;
                 workspace.clear_live_snapshot();
                 self.session = Some(session);
-                self.last_update = Some(std::time::Instant::now());
+                self.lease_success = None;
+                self.lease_failures = 0;
+                self.api_account = Default::default();
+                self.schedule_leases(static_rows.is_ok() && dynamic.is_ok());
                 let mut summary = vec!["Connected to OPNsense".to_owned()];
                 match static_rows {
                     Ok(s) => {
@@ -439,6 +612,7 @@ impl Appliance {
                     }
                     Err(e) => summary.push(format!("Dynamic leases: {e}")),
                 }
+                summary.extend(api_status);
                 summary.join(" · ")
             }
             Ok(Reply::Static(snapshot)) => {
@@ -460,6 +634,7 @@ impl Appliance {
         };
         self.update_range();
         if self.batch_cancel.take().is_some() {
+            self.progress = None;
             self.batch_log = self.message.clone();
         }
     }
@@ -615,14 +790,14 @@ impl Appliance {
             });
         }
     }
-    pub fn settings(&mut self, ui: &mut Ui) {
+    pub fn settings(&mut self, ui: &mut Ui, update: &mut crate::update::Update) {
         ui.heading(RichText::new("Settings").size(30.0));
         ui.add_space(8.0);
         egui::ScrollArea::vertical().show(ui,|ui|{
             if self.session.is_some(){ui.label(format!("Connected to {} as {}",self.active_address,self.active_user));}
             card().show(ui,|ui|{
                 ui.heading("Connection");
-                ui.add_enabled_ui(self.pending.is_none() && self.draft.is_none(), |ui| {
+                ui.add_enabled_ui(self.pending.is_none() && self.draft.is_none() && !update.installing(), |ui| {
                     ui.horizontal(|ui| {
                         if ui
                             .selectable_label(!self.delegated, "Direct appliance")
@@ -631,12 +806,13 @@ impl Appliance {
                         {
                             self.delegated = false;
                             self.password.clear();
-                            self.proxy_secret.clear();self.cookie.clear();self.certificate=None;
+                            self.proxy_secret.clear();self.cookie.clear();
                             let saved = crate::profile::Saved::load();
                             self.address = saved
                                 .as_ref()
                                 .map(|s| s.address.clone())
                                 .unwrap_or_default();
+                            self.certificate = saved.as_ref().and_then(|s| s.certificate.clone());
                             self.user = saved.map(|s| s.username).unwrap_or_default();
                         }
                         if ui
@@ -706,7 +882,10 @@ impl Appliance {
                             });
                             ui.end_row();
                         });
-                    if !self.delegated{ui.checkbox(&mut self.remember,"Remember this connection in the OS credential store");}
+                    if !self.delegated && let Ok(url) = reqwest::Url::parse(self.address.trim()) && url.scheme() == "https" && url.port().is_none() {
+                        ui.checkbox(&mut self.keep_entered_port, "Use HTTPS port 443 (default appliance port is 81)");
+                    }
+                    ui.checkbox(&mut self.remember,"Remember this connection in the OS credential store");
                     if ui
                         .add_enabled(
                             !self.address.trim().is_empty()
@@ -716,6 +895,10 @@ impl Appliance {
                         )
                         .clicked()
                     {
+                        if !self.delegated && !self.keep_entered_port && let Ok(mut url) = reqwest::Url::parse(self.address.trim()) && url.scheme() == "https" && url.port().is_none() {
+                            let _ = url.set_port(Some(81));
+                            self.address = url.to_string().trim_end_matches('/').to_owned();
+                        }
                         let address = self.address.clone();
                         let user = self.user.clone();
                         let password = std::mem::take(&mut self.password);
@@ -724,12 +907,12 @@ impl Appliance {
                         let secret = std::mem::take(&mut self.proxy_secret);
                         self.run(ui.ctx().clone(), "Signing in…", move || {
                             if delegated {
-                                return Proxy::login(&address, &user, &password, secret)
-                                    .map(Backend::Delegated)
-                                    .map(Self::connected);
+                                let mut proxy = Proxy::login(&address, &user, &password, secret)?;
+                                if remember { proxy.remember(&user)?; }
+                                return Ok(Self::connected(Backend::Delegated(proxy)));
                             }
                             let session=Session::authenticate(&address,&user,&password,ca.as_deref(),&cookie)?;
-                            if remember{crate::profile::Saved::remember(&address,&user,&password,ca)?;}
+                            if remember { crate::profile::Saved::remember(&address,&user,&password,ca)?; crate::profile::write("server.json", &serde_json::Value::Null)?; }
                             Ok(Self::connected(Backend::Direct(session)))
                         });
                     }
@@ -738,8 +921,30 @@ impl Appliance {
             });
             if !self.message.is_empty(){ui.label(&self.message);}
             ui.add_space(12.0);
-            ui.checkbox(&mut self.auto_refresh,"Refresh leases every minute");
+            ui.checkbox(&mut self.auto_refresh,"Automatically refresh leases");
+            if let Some(Backend::Direct(session)) = &self.session {
+                ui.collapsing("OPNsense API account", |ui| {
+                    for (i,label) in ["API username", "API key", "API secret"].iter().enumerate() {
+                        ui.label(*label);
+                        ui.add(egui::TextEdit::singleline(&mut self.api_account[i]).password(i > 0).desired_width(350.0));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Load saved account").clicked() {
+                            match session.api_account() {
+                                Ok(Some(data)) => self.api_account = data,
+                                Ok(None) => self.message = "No saved API account.".into(),
+                                Err(error) => self.message = error,
+                            }
+                        }
+                        if ui.add_enabled(!self.api_account[1].is_empty() && !self.api_account[2].is_empty(), egui::Button::new("Save API account")).clicked() {
+                            let [ref user,ref key,ref secret] = self.api_account;
+                            self.message = session.save_api_account(user,key,secret).err().unwrap_or_else(|| "API account saved.".into());
+                        }
+                    });
+                });
+            }
             self.range_ui(ui);
+            update.show(ui, self.pending.is_none() && self.draft.is_none());
         });
     }
     pub fn show(&mut self, ui: &mut Ui) {
@@ -748,8 +953,15 @@ impl Appliance {
         card().show(ui, |ui| {
             if let Some(session) = self.session.clone() {
                 ui.strong(&self.active_address);
-                ui.checkbox(&mut self.auto_refresh, "Refresh leases every minute");
+                ui.checkbox(&mut self.auto_refresh, "Automatically refresh leases");
                 ui.label(format!("Signed in as {}", self.active_user));
+                if let Some(at) = self.lease_success {
+                    let age = at.elapsed().as_secs();
+                    ui.label(format!(
+                        "Last complete lease refresh {age}s ago{}",
+                        if age > 600 { " · stale" } else { "" }
+                    ));
+                }
                 ui.add_enabled_ui(self.pending.is_none() && self.draft.is_none(), |ui| {
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Refresh static leases").clicked() {
@@ -925,7 +1137,7 @@ impl Appliance {
                                 if draft.is_some() {
                                     if ui
                                         .add_enabled(
-                                            self.pending.is_none() && self.draft.is_none(),
+                                            self.batch_destination().is_some(),
                                             egui::Button::new("Move…"),
                                         )
                                         .clicked()

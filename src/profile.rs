@@ -85,7 +85,17 @@ pub fn pin_file(base: &Url) -> Option<PathBuf> {
     )
 }
 
+pub fn saved_server() -> Option<(String, String)> {
+    let v = read("tfk-manager-native/server.json")?;
+    Some((
+        v["address"].as_str()?.into(),
+        v["username"].as_str()?.into(),
+    ))
+}
 pub fn server() -> Option<(String, String)> {
+    if let Some(saved) = saved_server() {
+        return Some(saved);
+    }
     let data: Value = serde_json::from_slice(
         &std::fs::read(dirs::data_dir()?.join("com.soesc.tauri-app/settings.json")).ok()?,
     )

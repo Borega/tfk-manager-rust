@@ -8,9 +8,10 @@ pub struct Lease {
     pub mac: String,
 }
 
-pub fn parse(input: &str) -> Result<Vec<Lease>, String> {
+pub fn parse(input: &str) -> Result<(Vec<Lease>, Vec<String>), String> {
     let mut csv = csv::ReaderBuilder::new()
         .delimiter(b';')
+        .flexible(true)
         .trim(csv::Trim::All)
         .from_reader(input.trim_start_matches('\u{feff}').as_bytes());
     let headers = csv.headers().map_err(|e| e.to_string())?.clone();
@@ -24,30 +25,48 @@ pub fn parse(input: &str) -> Result<Vec<Lease>, String> {
     let ip = column(&["IP", "IP-Adresse", "IPAdresse"])?;
     let mac = column(&["MAC", "MAC-Adresse", "MACAdresse"])?;
     let mut rows = Vec::new();
+    let mut ignored = Vec::new();
     for record in csv.records() {
         let row = record.map_err(|e| e.to_string())?;
         let line = row.position().map_or(0, |p| p.line());
-        let addr = row[ip]
-            .parse()
-            .map_err(|_| format!("Line {line}: invalid IPv4 address"))?;
-        let mac = row[mac].replace('-', ":").to_ascii_uppercase();
-        if row[name].is_empty()
-            || mac.split(':').count() != 6
+        let name = row.get(name).unwrap_or_default();
+        let ip = row.get(ip).unwrap_or_default();
+        let mac = row
+            .get(mac)
+            .unwrap_or_default()
+            .replace('-', ":")
+            .to_ascii_uppercase();
+        let missing: Vec<_> = [("Name", name), ("IP", ip), ("MAC", mac.as_str())]
+            .into_iter()
+            .filter(|(_, value)| value.is_empty())
+            .map(|(key, _)| key)
+            .collect();
+        let problem = if !missing.is_empty() {
+            Some(format!("Missing fields: {}", missing.join(", ")))
+        } else if mac.split(':').count() != 6
             || !mac
                 .split(':')
                 .all(|s| s.len() == 2 && s.bytes().all(|c| c.is_ascii_hexdigit()))
         {
-            return Err(format!(
-                "Line {line}: check the device name and MAC address"
+            Some(format!("Invalid MAC {mac}"))
+        } else if let Ok(ip) = ip.parse() {
+            rows.push(Lease {
+                name: name.into(),
+                mac,
+                ip,
+            });
+            None
+        } else {
+            Some(format!("Invalid IP {ip}"))
+        };
+        if let Some(reason) = problem {
+            ignored.push(format!(
+                "Line {line}: {reason}  ({})",
+                row.iter().collect::<Vec<_>>().join(";")
             ));
         }
-        rows.push(Lease {
-            name: row[name].to_owned(),
-            ip: addr,
-            mac,
-        });
     }
-    Ok(rows)
+    Ok((rows, ignored))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -211,7 +230,7 @@ mod tests {
         let parse_set = |text| {
             Some(Source {
                 label: String::new(),
-                rows: parse(text).unwrap(),
+                rows: parse(text).unwrap().0,
             })
         };
         let mut book = Inventory {

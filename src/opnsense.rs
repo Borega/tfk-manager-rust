@@ -231,11 +231,40 @@ impl Session {
     }
 
     pub fn reservation_snapshot(&self) -> Result<crate::conversion::Snapshot, String> {
-        let data = self.get("/api/tfk/dhcp/static_leases")?;
-        let managed = parse_static(&data)?;
+        let session_read = self
+            .get("/api/tfk/dhcp/static_leases")
+            .and_then(|v| Self::decode_snapshot(&v));
+        let error = match session_read {
+            Ok(s) => return Ok(s),
+            Err(e) => e,
+        };
+        if let Some([user, key, secret]) = self.api_account()? {
+            let mut tried = HashSet::new();
+            for path in ["/api/tfk/dhcp/static_leases", "/api/tfk/staticleases/get"] {
+                for (id, password) in [(&key, &secret), (&user, &secret), (&user, &key)] {
+                    if id.is_empty() || password.is_empty() || !tried.insert((path, id, password)) {
+                        continue;
+                    }
+                    if let Ok(data) = self
+                        .request(reqwest::Method::GET, path)
+                        .basic_auth(id, Some(password))
+                        .send()
+                        .and_then(|r| r.error_for_status())
+                        .and_then(|r| r.json::<Value>())
+                        && let Ok(snapshot) = Self::decode_snapshot(&data)
+                    {
+                        return Ok(snapshot);
+                    }
+                }
+            }
+        }
+        Err(error)
+    }
+    fn decode_snapshot(data: &Value) -> Result<crate::conversion::Snapshot, String> {
+        let managed = parse_static(data)?;
         let mut other = Vec::new();
         let mut seen = HashSet::new();
-        let root = data.get("rows").unwrap_or(&data);
+        let root = data.get("rows").unwrap_or(data);
         for (key, bucket) in root.as_object().ok_or("Missing interface buckets.")? {
             if !matches!(key.as_str(), "lan" | "Gruen" | "opt4" | "WLANBYOD") {
                 collect_static(
@@ -254,7 +283,7 @@ impl Session {
         let path = format!("/api/tfk/dhcp/{}", change.path);
         let response = self
             .request(reqwest::Method::POST, &path)
-            .json(&change.body)
+            .json(&change.payload())
             .send()
             .map_err(|_| {
                 WriteFailure::Uncertain(
@@ -269,10 +298,15 @@ impl Session {
         })?;
         let outcome = field(&data, &["result", "status"]);
         if status.is_success()
-            && matches!(
+            && (matches!(
                 outcome.to_ascii_lowercase().as_str(),
                 "ok" | "success" | "saved" | "done"
-            )
+            ) || matches!(
+                (change.path, outcome),
+                ("add_static_lease", "added")
+                    | ("del_static_lease", "deleted")
+                    | ("update_static_lease", "updated")
+            ))
         {
             Ok(())
         } else {
@@ -319,19 +353,38 @@ impl Session {
         }
         let v = self.get("/api/tfk/dhcp/apiuserinformation")?;
         let (user, key, secret) = find(&v).ok_or("The appliance returned no API credentials.")?;
-        let entry = keyring::Entry::new(
-            "tfk-manager-native-api",
-            &self.base.origin().ascii_serialization(),
-        )
-        .map_err(|e| e.to_string())?;
-        entry
-            .set_password(
-                &serde_json::json!({"username":user,"key":key,"secret":secret}).to_string(),
-            )
-            .map_err(|e| e.to_string())?;
+        self.save_api_account(&user, &key, &secret)?;
         Ok(format!(
             "API account {user} saved in the OS credential store."
         ))
+    }
+    pub fn api_account(&self) -> Result<Option<[String; 3]>, String> {
+        let entry = self.api_entry()?;
+        match entry.get_password() {
+            Ok(raw) => {
+                let v: Value =
+                    serde_json::from_str(&raw).map_err(|_| "Invalid saved API account")?;
+                Ok(Some(
+                    ["username", "key", "secret"].map(|k| v[k].as_str().unwrap_or_default().into()),
+                ))
+            }
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    fn api_entry(&self) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(
+            "tfk-manager-native-api",
+            &self.base.origin().ascii_serialization(),
+        )
+        .map_err(|e| e.to_string())
+    }
+    pub fn save_api_account(&self, user: &str, key: &str, secret: &str) -> Result<(), String> {
+        self.api_entry()?
+            .set_password(
+                &serde_json::json!({"username":user,"key":key,"secret":secret}).to_string(),
+            )
+            .map_err(|e| e.to_string())
     }
     pub async fn stream(&self) -> Result<reqwest::Response, String> {
         let response = self
@@ -512,7 +565,7 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
-            for step in 0..8 {
+            for step in 0..14 {
                 let (mut sock, _) = server.accept().unwrap();
                 let mut reader = BufReader::new(&sock);
                 let mut line = String::new();
@@ -611,14 +664,38 @@ mod tests {
                         let mut bytes = vec![0; length];
                         reader.read_exact(&mut bytes).unwrap();
                         let p: Value = serde_json::from_slice(&bytes).unwrap();
-                        assert_eq!(p["if"], "opt4");
-                        assert_eq!(p["hostname"], "Tablet");
-                        if step == 6 {
-                            assert!(p.get("oldmac").is_none());
-                            ("200 OK", "", r#"{"result":"ok"}"#)
+                        if step >= 8 {
+                            let index = step - 8;
+                            assert_eq!(p["if"], ["lan", "opt4"][index / 3]);
+                            assert_eq!(p["hostname"], "Tablet");
+                            assert_eq!(p["oldmac"], "02:ab:cd:ef:12:34");
+                            assert_eq!(
+                                p["ip"],
+                                if index % 3 == 1 {
+                                    "10.7.0.8"
+                                } else {
+                                    "10.7.0.1"
+                                }
+                            );
+                            assert_eq!(
+                                p["mac"],
+                                if index % 3 == 0 {
+                                    "02:ab:cd:ef:12:34"
+                                } else {
+                                    "00:11:22:33:44:56"
+                                }
+                            );
+                            ("200 OK", "", r#"{"status":"updated"}"#)
                         } else {
-                            assert_eq!(p["oldmac"], "02:00:00:00:00:11");
-                            ("200 OK", "", r#"{"status":"find_lease_failed"}"#)
+                            assert_eq!(p["if"], "opt4");
+                            assert_eq!(p["hostname"], "Tablet");
+                            if step == 6 {
+                                assert!(p.get("oldmac").is_none());
+                                ("200 OK", "", r#"{"result":"ok"}"#)
+                            } else {
+                                assert_eq!(p["oldmac"], "02:00:00:00:00:11");
+                                ("200 OK", "", r#"{"status":"find_lease_failed"}"#)
+                            }
                         }
                     }
                 };
@@ -653,6 +730,24 @@ mod tests {
                 .to_string()
                 .contains("find_lease_failed")
         );
+        for network in 0..2 {
+            draft.network = network;
+            let mut original = draft.lease().unwrap();
+            original.mac = "02:AB:CD:EF:12:34".into();
+            original.ip = "10.7.0.8".parse().unwrap();
+            let mut fresh = Snapshot {
+                managed: Default::default(),
+                other: Vec::new(),
+            };
+            fresh.managed[network].push(original.clone());
+            for (ip, mac) in [(true, false), (false, true), (true, true)] {
+                draft.update_ip = ip;
+                draft.update_mac = mac;
+                let update =
+                    conversion::prepare(&draft, &Action::Update(original.clone()), &fresh).unwrap();
+                session.apply_reservation(&update).unwrap();
+            }
+        }
         handle.join().unwrap();
     }
     #[test]

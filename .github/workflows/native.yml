@@ -1,12 +1,96 @@
 name: Native desktop
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+env:
+  TFK_RELEASE_REPO: ${{ github.repository }}
 jobs:
   verify:
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --release --locked
-      - run: cargo build --release --locked
+      - run: cargo clippy --release --locked --all-targets -- -D warnings
+      - if: runner.os == 'Windows'
+        env:
+          TFK_SIGNING_THUMBPRINT: ${{ vars.TFK_SIGNING_THUMBPRINT }}
+        shell: pwsh
+        run: |
+          cargo build --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+          if (!(Test-Path $compiler)) { choco install nsis -y --no-progress }
+          function Sign-ReleaseFile($path) {
+            if (!$env:TFK_SIGNING_THUMBPRINT) { return }
+            $cert = Get-Item "Cert:\CurrentUser\My\$env:TFK_SIGNING_THUMBPRINT"
+            $result = Set-AuthenticodeSignature -FilePath $path -Certificate $cert -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com'
+            if ($result.Status -ne 'Valid') { throw "Signing failed: $($result.Status)" }
+          }
+          Sign-ReleaseFile target/release/tfk-manager-native.exe
+          & $compiler /V2 packaging/windows.nsi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Sign-ReleaseFile target/release/TFK-Manager-Setup.exe
+      - if: runner.os == 'macOS'
+        env:
+          APPLE_APPLICATION_IDENTITY: ${{ vars.APPLE_APPLICATION_IDENTITY }}
+          APPLE_INSTALLER_IDENTITY: ${{ vars.APPLE_INSTALLER_IDENTITY }}
+          APPLE_NOTARY_PROFILE: ${{ vars.APPLE_NOTARY_PROFILE }}
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          bash packaging/macos.sh
+          if [[ -n "$APPLE_NOTARY_PROFILE" ]]; then
+            xcrun notarytool submit target/release/TFK-Manager.pkg --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
+            xcrun stapler staple target/release/TFK-Manager.pkg
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ runner.os }}
+          path: |
+            target/release/TFK-Manager.app.tar.gz
+            target/release/TFK-Manager.pkg
+            target/release/TFK-Manager-Setup.exe
+          if-no-files-found: error
+  release:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          merge-multiple: true
+          path: release
+      - name: Build signed update manifest
+        working-directory: release
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' ../Cargo.toml | head -1)
+          test "v$version" = "$GITHUB_REF_NAME"
+          jq -n --arg version "$version" --arg win "$(sha256sum TFK-Manager-Setup.exe | cut -d' ' -f1)" --arg mac "$(sha256sum TFK-Manager.pkg | cut -d' ' -f1)" '{version:$version,"TFK-Manager-Setup.exe":$win,"TFK-Manager.pkg":$mac}' > native-update.json
+          npx --yes --package=@tauri-apps/cli@2.10.0 tauri signer sign native-update.json
+          base64 --decode native-update.json.sig > native-update.minisig
+          for asset in TFK-Manager-Setup.exe TFK-Manager.app.tar.gz; do
+            npx --yes --package=@tauri-apps/cli@2.10.0 tauri signer sign "$asset"
+          done
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          jq -n --arg version "$version" --arg base "$base" --rawfile win TFK-Manager-Setup.exe.sig --rawfile mac TFK-Manager.app.tar.gz.sig '{
+            version:$version,notes:"Install the native Rust client.",pub_date:(now|todateiso8601),
+            platforms:{"windows-x86_64":{url:($base+"/TFK-Manager-Setup.exe"),signature:($win|rtrimstr("\n"))},
+              "darwin-x86_64":{url:($base+"/TFK-Manager.app.tar.gz"),signature:($mac|rtrimstr("\n"))},
+              "darwin-aarch64":{url:($base+"/TFK-Manager.app.tar.gz"),signature:($mac|rtrimstr("\n"))}}
+          }' > latest.json
+      - name: Stage release for publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "TFK Manager Native $GITHUB_REF_NAME" release/latest.json release/TFK-Manager-Setup.exe release/TFK-Manager.pkg release/TFK-Manager.app.tar.gz release/native-update.json release/native-update.minisig

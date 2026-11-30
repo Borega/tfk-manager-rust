@@ -9,7 +9,7 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-const LIMIT: usize = 2000;
+const LIMIT: usize = 500;
 const FIELDS: [&str; 9] = [
     "__timestamp__",
     "action",
@@ -31,6 +31,7 @@ fn text(v: &Value) -> String {
 pub(crate) struct Event {
     cells: [String; 9],
     search: String,
+    endpoints: [String; 2],
 }
 impl Event {
     pub(crate) fn parse(line: &[u8]) -> Option<Self> {
@@ -50,7 +51,11 @@ impl Event {
             }
         }
         let search = cells.join(" ").to_lowercase();
-        Some(Self { cells, search })
+        Some(Self {
+            cells,
+            search,
+            endpoints: [text(&v["src"]), text(&v["dst"])],
+        })
     }
 }
 enum Message {
@@ -120,14 +125,26 @@ pub struct Firewall {
     query: String,
     last: Option<Instant>,
     total: u64,
+    retry: Option<Instant>,
+    failures: u32,
+    started: Option<Instant>,
+    manually_stopped: bool,
 }
 impl Firewall {
+    pub fn events(&self) -> impl Iterator<Item = (&str, &[String; 2], &str)> {
+        self.rows
+            .iter()
+            .map(|e| (e.cells[1].as_str(), &e.endpoints, e.cells[0].as_str()))
+    }
     pub fn reset(&mut self) {
         *self = Self::default();
     }
     fn start(&mut self, session: Backend) {
         let (tx, rx) = mpsc::channel(512);
         let (stop, cancelled) = oneshot::channel();
+        self.started = Some(Instant::now());
+        self.retry = None;
+        self.manually_stopped = false;
         self.rx = Some(rx);
         self.stop = Some(stop);
         self.status = "Connecting…".into();
@@ -156,6 +173,7 @@ impl Firewall {
             match rx.try_recv() {
                 Ok(Message::Connected) => self.status = "Streaming".into(),
                 Ok(Message::Row(e)) => {
+                    self.failures = 0;
                     self.total += 1;
                     self.last = Some(Instant::now());
                     if self.rows.len() == LIMIT {
@@ -175,7 +193,21 @@ impl Firewall {
                 }
             }
         }
-        if ended {
+        let stale = self
+            .last
+            .into_iter()
+            .chain(self.started)
+            .max()
+            .is_some_and(|t| t.elapsed() >= Duration::from_secs(75));
+        if stale {
+            self.status = "Firewall stream stale".into();
+        }
+        if ended || stale {
+            let delay = (5u64 << self.failures.min(4)).min(60);
+            self.failures = self.failures.saturating_add(1);
+            self.retry = Some(Instant::now() + Duration::from_secs(delay));
+            self.status.push_str(&format!(" · retry in {delay}s"));
+            ctx.request_repaint_after(Duration::from_secs(delay));
             self.stop = None;
             self.rx = None;
         } else {
@@ -184,12 +216,14 @@ impl Firewall {
     }
     fn controls(&mut self, ui: &mut egui::Ui, session: Option<&Backend>) {
         ui.horizontal_wrapped(|ui| {
-            if self.rx.is_some() {
+            if self.rx.is_some() || self.retry.is_some() {
                 if ui.button("Stop stream").clicked() {
                     if let Some(s) = self.stop.take() {
                         let _ = s.send(());
                     }
                     self.rx = None;
+                    self.retry = None;
+                    self.manually_stopped = true;
                     self.status = "Stopped".into();
                 }
             } else if ui
@@ -198,6 +232,14 @@ impl Firewall {
                 && let Some(s) = session
             {
                 self.start(s.clone());
+            }
+            if ui
+                .add_enabled(!self.rows.is_empty(), egui::Button::new("Clear log"))
+                .clicked()
+            {
+                self.rows.clear();
+                self.total = 0;
+                self.last = None;
             }
             ui.label(if session.is_none() {
                 "Sign in to OPNsense to stream events."
@@ -219,6 +261,13 @@ impl Firewall {
         } else {
             "Live firewall log"
         });
+        if let Some(session) = session
+            && self.rx.is_none()
+            && (self.retry.is_some_and(|t| t <= Instant::now())
+                || (analytics && !self.manually_stopped && self.started.is_none()))
+        {
+            self.start(session.clone());
+        }
         self.controls(ui, session);
         if analytics {
             ui.label(format!("{} recent events", self.rows.len()));

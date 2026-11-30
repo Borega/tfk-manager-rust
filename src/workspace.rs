@@ -31,6 +31,8 @@ struct Paste {
 pub struct Workspace {
     books: [Inventory; 2],
     network: usize,
+    ignored: [[Vec<String>; 2]; 2],
+    acknowledged: [bool; 2],
     query: String,
     filter: Option<Status>,
     descending: bool,
@@ -45,6 +47,8 @@ impl Default for Workspace {
         let mut ws = Self {
             books: Default::default(),
             network: 0,
+            ignored: Default::default(),
+            acknowledged: [false; 2],
             query: String::new(),
             filter: None,
             descending: false,
@@ -78,7 +82,8 @@ impl Workspace {
         self.refresh();
     }
     pub fn set_appliance_snapshot(&mut self, rows: [Vec<Lease>; 2], address: &str) {
-        for (book, rows) in self.books.iter_mut().zip(rows) {
+        for (i, (book, rows)) in self.books.iter_mut().zip(rows).enumerate() {
+            self.ignored[i][1].clear();
             book.existing = Some(Source {
                 label: format!("OPNsense · {address}"),
                 rows,
@@ -106,7 +111,9 @@ impl Workspace {
     }
 
     fn import(&mut self, incoming: bool, label: String, text: &str) -> Result<(), String> {
-        let rows = parse(text)?;
+        let (rows, ignored) = parse(text)?;
+        self.ignored[self.network][usize::from(!incoming)] = ignored;
+        self.acknowledged[self.network] = false;
         let book = &mut self.books[self.network];
         let source = Some(Source { label, rows });
         if incoming {
@@ -204,6 +211,30 @@ impl Workspace {
             self.source(&mut cols[0], true);
             self.source(&mut cols[1], false);
         });
+        let issues = &self.ignored[self.network];
+        let count = issues.iter().map(Vec::len).sum::<usize>();
+        if count > 0 {
+            ui.collapsing(format!("{count} ignored CSV rows"), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        for (label, lines) in
+                            ["Incoming inventory", "Existing export"].iter().zip(issues)
+                        {
+                            if !lines.is_empty() {
+                                ui.strong(*label);
+                            }
+                            for line in lines {
+                                ui.label(line);
+                            }
+                        }
+                    });
+            });
+            ui.checkbox(
+                &mut self.acknowledged[self.network],
+                "I reviewed the ignored rows. Continue with valid leases.",
+            );
+        }
         let mut selected = None;
         ui.horizontal_wrapped(|ui| {
             for &(status, count) in &self.books[self.network].summary {
@@ -237,7 +268,9 @@ impl Workspace {
             let book = &self.books[self.network];
             if ui
                 .add_enabled(
-                    book.incoming.is_some() && book.existing.is_some(),
+                    book.incoming.is_some()
+                        && book.existing.is_some()
+                        && (count == 0 || self.acknowledged[self.network]),
                     egui::Button::new("Review batch…"),
                 )
                 .clicked()
@@ -313,8 +346,12 @@ impl Workspace {
             && let Some(decision) = review.show(ui.ctx(), appliance.batch_destination())
         {
             self.bulk = None;
-            if let crate::bulk::Decision::Apply(batch) = decision {
-                appliance.start_batch(ui.ctx().clone(), batch);
+            match decision {
+                crate::bulk::Decision::Apply(batch) => {
+                    appliance.start_batch(ui.ctx().clone(), batch)
+                }
+                crate::bulk::Decision::Preview(report) => appliance.record_preview(report),
+                crate::bulk::Decision::Close => {}
             }
         }
         ui.add_space(5.0);
@@ -442,6 +479,23 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_csv_keeps_valid_rows_and_resets_only_its_vlan_acknowledgement() {
+        let mut ws = Workspace {
+            acknowledged: [true, true],
+            ..Default::default()
+        };
+        let csv = "Name;MAC;IP\nIncomplete;\nBad MAC;xy;10.0.0.1\nGood;01-02-03-04-05-06;10.0.0.2;extra\nBad IP;01:02:03:04:05:07;bad";
+        ws.import(true, "mixed".into(), csv).unwrap();
+        assert_eq!(ws.books[0].entries.len(), 1);
+        assert_eq!(ws.books[0].entries[0].lease.name, "Good");
+        assert_eq!(ws.acknowledged, [false, true]);
+        let errors = &ws.ignored[0][0];
+        assert_eq!(errors.len(), 3);
+        assert!(errors[0].contains("Line 2: Missing fields"));
+        assert!(errors[1].contains("Line 3: Invalid MAC"));
+        assert!(errors[2].contains("Line 5: Invalid IP"));
+    }
     #[test]
     fn imports_replace_samples_atomically_and_networks_stay_independent() {
         let mut ws = Workspace::default();
