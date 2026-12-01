@@ -71,12 +71,9 @@ fn scans_all(log: &str) -> bool {
     matches!(log, "filter" | "firewall")
 }
 fn request(log: &str, page: usize, count: usize, severity: &str, search: &str) -> Value {
-    let mut body =
-        json!({"current": page.max(1), "rowCount": count.clamp(1, 500), "severity": severity});
-    if !scans_all(log) {
-        body["searchPhrase"] = search.trim().into();
-    }
-    body
+    // Empty phrase for whole-file logs: the shape the Python client proved live, with no scan.
+    let phrase = if scans_all(log) { "" } else { search.trim() };
+    json!({"current": page.max(1), "rowCount": count.clamp(1, 500), "severity": severity, "searchPhrase": phrase})
 }
 fn has_next(page: usize, count: usize, total: Option<u64>, loaded: usize) -> bool {
     match total {
@@ -502,7 +499,7 @@ mod tests {
     fn never_sends_search_for_whole_file_logs() {
         for log in ["filter", "firewall"] {
             let body = request(log, 1, 100, "", "blocked");
-            assert!(body.get("searchPhrase").is_none(), "{log}");
+            assert_eq!(body["searchPhrase"], "", "{log}");
         }
         assert_eq!(
             request("system", 1, 100, "", " dhcp ")["searchPhrase"],
