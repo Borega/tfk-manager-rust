@@ -4,10 +4,41 @@ use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use serde_json::{Value, json};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-const LOGS: [&str; 7] = [
-    "system", "dhcpd", "gateways", "routing", "resolver", "audit", "configd",
+/// Logs known readable by the GUI account first, then names other setups may have.
+const LOGS: [&str; 28] = [
+    "system",
+    "audit",
+    "configd",
+    "gateways",
+    "resolver",
+    "dhcpd",
+    "dnsmasq",
+    "openvpn",
+    "pkg",
+    "filter",
+    "firewall",
+    "lighttpd",
+    "portalauth",
+    "ntpd",
+    "routing",
+    "ipsec",
+    "wireguard",
+    "suricata",
+    "haproxy",
+    "unbound",
+    "kea",
+    "dhcpd6",
+    "radvd",
+    "ppps",
+    "wireless",
+    "monit",
+    "squid",
+    "nginx",
 ];
+const COUNTS: [usize; 4] = [50, 100, 250, 500];
+const REFRESH: Duration = Duration::from_secs(10);
 const SEVERITIES: [&str; 9] = [
     "any",
     "Emergency",
@@ -35,13 +66,52 @@ pub(crate) fn unescape(s: &str) -> String {
 pub(crate) fn valid_log(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
-pub(crate) fn parse(v: &Value) -> Result<Vec<Entry>, String> {
+/// The appliance scans the whole file for a search phrase on these logs and times out.
+fn scans_all(log: &str) -> bool {
+    matches!(log, "filter" | "firewall")
+}
+fn request(log: &str, page: usize, count: usize, severity: &str, search: &str) -> Value {
+    let mut body =
+        json!({"current": page.max(1), "rowCount": count.clamp(1, 500), "severity": severity});
+    if !scans_all(log) {
+        body["searchPhrase"] = search.trim().into();
+    }
+    body
+}
+fn has_next(page: usize, count: usize, total: Option<u64>, loaded: usize) -> bool {
+    match total {
+        Some(total) => ((page * count) as u64) < total,
+        None => loaded == count,
+    }
+}
+fn page_count(total: u64, count: usize) -> u64 {
+    total.div_ceil(count.max(1) as u64).max(1)
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum Access {
+    Readable,
+    Empty,
+    Unreadable(String),
+}
+fn classify(reply: Result<Value, String>) -> Access {
+    match reply {
+        Err(e) => Access::Unreadable(e),
+        Ok(v) => match v["rows"].as_array() {
+            None => Access::Unreadable("Response has no log rows.".into()),
+            Some(rows) if rows.is_empty() => Access::Empty,
+            Some(_) => Access::Readable,
+        },
+    }
+}
+
+pub(crate) fn parse(v: &Value) -> Result<(Vec<Entry>, Option<u64>), String> {
     let text = |v: &Value| match v {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
         _ => String::new(),
     };
-    Ok(v["rows"]
+    let rows = v["rows"]
         .as_array()
         .ok_or("Log not readable on this appliance.")?
         .iter()
@@ -53,49 +123,78 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Entry>, String> {
                 unescape(&text(&r["line"])).trim().into(),
             ],
         })
-        .collect())
+        .collect();
+    let total = v["total"]
+        .as_u64()
+        .or_else(|| v["total"].as_str()?.trim().parse().ok());
+    Ok((rows, total))
+}
+fn matches(entry: &Entry, needle: &str) -> bool {
+    needle.is_empty()
+        || entry
+            .cells
+            .iter()
+            .any(|c| c.to_lowercase().contains(needle))
+}
+fn write_csv<W: std::io::Write>(w: W, rows: &[&Entry]) -> Result<(), csv::Error> {
+    let mut w = csv::WriterBuilder::new().delimiter(b';').from_writer(w);
+    w.write_record(["Time", "Severity", "Process", "Message"])?;
+    for r in rows {
+        w.write_record(&r.cells)?;
+    }
+    w.flush()?;
+    Ok(())
 }
 
-type Reply = Result<Vec<Entry>, String>;
+type Reply = Result<(Vec<Entry>, Option<u64>), String>;
 pub struct SystemLog {
-    log: usize,
+    log: &'static str,
     severity: usize,
     search: String,
     count: usize,
+    page: usize,
+    total: Option<u64>,
     rows: Vec<Entry>,
     status: String,
     pending: Option<mpsc::Receiver<Reply>>,
+    access: [Option<Access>; LOGS.len()],
+    probing: Option<mpsc::Receiver<(usize, Access)>>,
+    probed: bool,
+    auto: bool,
+    loaded_at: Option<Instant>,
 }
 impl Default for SystemLog {
     fn default() -> Self {
         Self {
-            log: 0,
+            log: LOGS[0],
             severity: 0,
             search: String::new(),
             count: 100,
+            page: 1,
+            total: None,
             rows: Vec::new(),
             status: String::new(),
             pending: None,
+            access: Default::default(),
+            probing: None,
+            probed: false,
+            auto: false,
+            loaded_at: None,
         }
     }
 }
 impl SystemLog {
-    fn load(&mut self, ctx: &egui::Context, session: &Session) {
-        let log = LOGS[self.log];
-        // The appliance scans the whole filter log for a search phrase and times out.
-        let search = if matches!(log, "filter" | "firewall") {
-            ""
-        } else {
-            self.search.trim()
-        };
+    fn load(&mut self, ctx: &egui::Context, session: &Session, page: usize) {
+        let log = self.log;
         let severity = if self.severity == 0 {
             ""
         } else {
             SEVERITIES[self.severity]
         };
-        let body = json!({"current":1,"rowCount":self.count.clamp(1, 500),"searchPhrase":search,"severity":severity});
+        let body = request(log, page, self.count, severity, &self.search);
         let (tx, rx) = mpsc::channel();
         let (session, ctx) = (session.clone(), ctx.clone());
+        self.page = page;
         self.pending = Some(rx);
         self.status = "Loading…".into();
         std::thread::spawn(move || {
@@ -103,7 +202,39 @@ impl SystemLog {
             ctx.request_repaint();
         });
     }
+    /// One read of a single row per log, one at a time, so the firewall is not flooded.
+    fn probe(&mut self, ctx: &egui::Context, session: &Session) {
+        let (tx, rx) = mpsc::channel();
+        let (session, ctx) = (session.clone(), ctx.clone());
+        self.probed = true;
+        self.access = Default::default();
+        self.probing = Some(rx);
+        std::thread::spawn(move || {
+            for (i, log) in LOGS.iter().enumerate() {
+                let body = request(log, 1, 1, "", "");
+                if tx
+                    .send((i, classify(session.system_log(log, &body))))
+                    .is_err()
+                {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        });
+    }
     fn poll(&mut self) {
+        if let Some(rx) = &self.probing {
+            loop {
+                match rx.try_recv() {
+                    Ok((i, access)) => self.access[i] = Some(access),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(_) => {
+                        self.probing = None;
+                        break;
+                    }
+                }
+            }
+        }
         let Some(rx) = &self.pending else { return };
         let reply = match rx.try_recv() {
             Ok(r) => r,
@@ -111,13 +242,50 @@ impl SystemLog {
             Err(_) => Err("Log task stopped.".into()),
         };
         self.pending = None;
+        self.loaded_at = Some(Instant::now());
         match reply {
-            Ok(rows) => {
-                self.status = format!("{} entries", rows.len());
+            Ok((rows, total)) => {
                 self.rows = rows;
+                self.total = total;
+                self.status = match total {
+                    Some(t) => format!(
+                        "Page {} of {} · {t} entries",
+                        self.page,
+                        page_count(t, self.count)
+                    ),
+                    None => format!("Page {} · {} entries", self.page, self.rows.len()),
+                };
             }
             Err(e) => self.status = e,
         }
+    }
+    fn log_picker(&mut self, ui: &mut egui::Ui) {
+        let rank = |a: &Option<Access>| match a {
+            Some(Access::Readable) => 0,
+            Some(Access::Empty) => 1,
+            None => 2,
+            Some(Access::Unreadable(_)) => 3,
+        };
+        let mut order: Vec<usize> = (0..LOGS.len()).collect();
+        order.sort_by_key(|&i| rank(&self.access[i]));
+        egui::ComboBox::from_label("Log")
+            .selected_text(self.log)
+            .show_ui(ui, |ui| {
+                for i in order {
+                    let (label, reason) = match &self.access[i] {
+                        Some(Access::Empty) => (format!("{} (empty)", LOGS[i]), None),
+                        Some(Access::Unreadable(e)) => (LOGS[i].to_string(), Some(e.as_str())),
+                        _ => (LOGS[i].to_string(), None),
+                    };
+                    let item = egui::Button::selectable(self.log == LOGS[i], label);
+                    let response = ui.add_enabled(reason.is_none(), item);
+                    if let Some(reason) = reason {
+                        response.on_disabled_hover_text(format!("Not readable: {reason}"));
+                    } else if response.clicked() {
+                        self.log = LOGS[i];
+                    }
+                }
+            });
     }
     pub fn show(&mut self, ui: &mut egui::Ui, session: Option<&Backend>) {
         ui.heading("System log");
@@ -130,36 +298,122 @@ impl SystemLog {
             }
             None => {
                 self.rows.clear();
+                self.probed = false;
                 ui.label("Sign in to OPNsense to read logs.");
                 return;
             }
         };
-        let idle = self.pending.is_none();
+        if !self.probed {
+            self.probe(ui.ctx(), session);
+        }
+        let shown = (self.log, self.count);
+        let scan_all = scans_all(self.log);
         ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_label("Log")
-                .selected_text(LOGS[self.log])
-                .show_index(ui, &mut self.log, LOGS.len(), |i| LOGS[i]);
+            self.log_picker(ui);
             egui::ComboBox::from_label("Severity")
                 .selected_text(SEVERITIES[self.severity])
                 .show_index(ui, &mut self.severity, SEVERITIES.len(), |i| SEVERITIES[i]);
-            let scan_all = matches!(LOGS[self.log], "filter" | "firewall");
-            ui.add_enabled(
-                !scan_all,
-                egui::TextEdit::singleline(&mut self.search).hint_text("Search phrase"),
-            )
-            .on_disabled_hover_text("Searching the firewall log times out on the appliance.");
-            ui.label("Rows");
-            ui.add(egui::DragValue::new(&mut self.count).range(1..=500));
-            if ui.add_enabled(idle, egui::Button::new("Load")).clicked() {
-                self.load(ui.ctx(), session);
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(if scan_all {
+                "Filter loaded rows"
+            } else {
+                "Search phrase"
+            }))
+            .on_hover_text(if scan_all {
+                "Searching this log on the appliance times out, so only the loaded page is filtered."
+            } else {
+                "Searched on the appliance when the log is loaded."
+            });
+            egui::ComboBox::from_label("Rows")
+                .selected_text(self.count.to_string())
+                .show_ui(ui, |ui| {
+                    for n in COUNTS {
+                        ui.selectable_value(&mut self.count, n, n.to_string());
+                    }
+                });
+            // Paging belongs to the loaded log and page size; drop it (and any stale reply) on change.
+            if shown != (self.log, self.count) {
+                (self.page, self.total, self.pending) = (1, None, None);
+                self.rows.clear();
+                self.status.clear();
             }
+            let idle = self.pending.is_none();
+            if ui.add_enabled(idle, egui::Button::new("Load")).clicked() {
+                self.load(ui.ctx(), session, 1);
+            }
+            let probing = self.probing.is_some();
+            if ui
+                .add_enabled(!probing, egui::Button::new("Check access"))
+                .clicked()
+            {
+                self.probe(ui.ctx(), session);
+            }
+            if probing {
+                ui.label("Checking access…");
+            }
+        });
+        let idle = self.pending.is_none();
+        ui.horizontal_wrapped(|ui| {
+            let loaded = !self.rows.is_empty() || self.page > 1;
+            if ui
+                .add_enabled(idle && self.page > 1, egui::Button::new("◀ Prev"))
+                .clicked()
+            {
+                self.load(ui.ctx(), session, self.page - 1);
+            }
+            let next = loaded && has_next(self.page, self.count, self.total, self.rows.len());
+            if ui
+                .add_enabled(idle && next, egui::Button::new("Next ▶"))
+                .clicked()
+            {
+                self.load(ui.ctx(), session, self.page + 1);
+            }
+            ui.checkbox(&mut self.auto, "Auto-refresh")
+                .on_hover_text("Reloads page 1 every 10 seconds while this page is open.");
             if !idle {
                 ui.spinner();
             }
             ui.label(&self.status);
         });
+        // Timed from the last reply, and only when idle, so slow reads never pile up.
+        if self.auto && idle {
+            let due = self
+                .loaded_at
+                .map_or(Duration::ZERO, |t| REFRESH.saturating_sub(t.elapsed()));
+            if due.is_zero() {
+                self.load(ui.ctx(), session, 1);
+            } else {
+                ui.ctx().request_repaint_after(due);
+            }
+        }
+        let needle = if scan_all {
+            self.search.trim().to_lowercase()
+        } else {
+            String::new()
+        };
         // The appliance already returns the newest entries first.
-        let rows = &self.rows;
+        let rows: Vec<&Entry> = self.rows.iter().filter(|e| matches(e, &needle)).collect();
+        if scan_all && !needle.is_empty() {
+            ui.label(format!(
+                "{} of {} loaded rows match.",
+                rows.len(),
+                self.rows.len()
+            ));
+        }
+        if ui
+            .add_enabled(!rows.is_empty(), egui::Button::new("Export CSV…"))
+            .clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .set_file_name(format!("{}-log.csv", self.log))
+                .save_file()
+        {
+            self.status = match std::fs::File::create(path)
+                .map_err(csv::Error::from)
+                .and_then(|f| write_csv(f, &rows))
+            {
+                Ok(()) => format!("Exported {} rows.", rows.len()),
+                Err(e) => format!("Could not export log: {e}"),
+            };
+        }
         egui::ScrollArea::horizontal().show(ui, |ui| {
             TableBuilder::new(ui)
                 .striped(true)
@@ -207,10 +461,10 @@ mod tests {
         }
     }
     #[test]
-    fn parses_log_rows() {
-        let rows = parse(
+    fn parses_log_rows_and_total() {
+        let (rows, total) = parse(
             &json!({"rows":[{"timestamp":"2026-12-01T10:00:00","severity":"Error",
-            "process_name":"dhcpd","line":" lease for &lt;10.0.0.5&gt; "}]}),
+            "process_name":"dhcpd","line":" lease for &lt;10.0.0.5&gt; "}],"total":1234}),
         )
         .unwrap();
         assert_eq!(
@@ -222,6 +476,84 @@ mod tests {
                 "lease for <10.0.0.5>"
             ]
         );
+        assert_eq!(total, Some(1234));
+        assert_eq!(parse(&json!({"rows":[],"total":"77"})).unwrap().1, Some(77));
+        assert_eq!(parse(&json!({"rows":[]})).unwrap().1, None);
+        assert_eq!(parse(&json!({"rows":[],"total":"n/a"})).unwrap().1, None);
         assert!(parse(&json!({"status":"failed"})).is_err());
+    }
+    #[test]
+    fn classifies_probe_results() {
+        assert_eq!(
+            classify(Ok(json!({"rows":[{"line":"x"}]}))),
+            Access::Readable
+        );
+        assert_eq!(classify(Ok(json!({"rows":[],"total":0}))), Access::Empty);
+        assert!(matches!(
+            classify(Ok(json!({"status":"failed"}))),
+            Access::Unreadable(_)
+        ));
+        assert_eq!(
+            classify(Err("HTTP 403".into())),
+            Access::Unreadable("HTTP 403".into())
+        );
+    }
+    #[test]
+    fn never_sends_search_for_whole_file_logs() {
+        for log in ["filter", "firewall"] {
+            let body = request(log, 1, 100, "", "blocked");
+            assert!(body.get("searchPhrase").is_none(), "{log}");
+        }
+        assert_eq!(
+            request("system", 1, 100, "", " dhcp ")["searchPhrase"],
+            "dhcp"
+        );
+    }
+    #[test]
+    fn paging_parameters() {
+        let body = request("system", 3, 250, "Error", "");
+        assert_eq!(body["current"], 3);
+        assert_eq!(body["rowCount"], 250);
+        assert_eq!(body["severity"], "Error");
+        assert_eq!(request("system", 0, 9999, "", "")["rowCount"], 500);
+        assert_eq!(request("system", 0, 9999, "", "")["current"], 1);
+        assert!(has_next(1, 100, Some(101), 100));
+        assert!(!has_next(2, 100, Some(200), 100));
+        assert!(has_next(1, 50, None, 50));
+        assert!(!has_next(1, 50, None, 49));
+        assert_eq!(page_count(0, 50), 1);
+        assert_eq!(page_count(101, 100), 2);
+        assert_eq!(page_count(500, 250), 2);
+    }
+    #[test]
+    fn csv_export_escapes_separators_and_quotes() {
+        let e = Entry {
+            cells: [
+                "t".into(),
+                "Error".into(),
+                "a;b".into(),
+                "say \"hi\"\nnext".into(),
+            ],
+        };
+        let mut out = Vec::new();
+        write_csv(&mut out, &[&e]).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "Time;Severity;Process;Message\nt;Error;\"a;b\";\"say \"\"hi\"\"\nnext\"\n"
+        );
+    }
+    #[test]
+    fn client_filter_matches_any_cell() {
+        let e = Entry {
+            cells: [
+                "t".into(),
+                "Error".into(),
+                "filterlog".into(),
+                "Block IN".into(),
+            ],
+        };
+        assert!(matches(&e, "block"));
+        assert!(matches(&e, ""));
+        assert!(!matches(&e, "pass"));
     }
 }
