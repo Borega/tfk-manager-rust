@@ -115,9 +115,16 @@ pub fn normalize_origin(address: &str) -> Result<Url, String> {
 fn csrf_token(html: &str) -> Option<String> {
     let header = Regex::new(r#"X-CSRFToken"\s*,\s*"([^"]+)""#).unwrap();
     header.captures(html).map(|c| c[1].to_owned()).or_else(|| {
-        Html::parse_document(html)
+        let doc = Html::parse_document(html);
+        let hidden: Vec<_> = doc
             .select(&Selector::parse("input[type=hidden][name]").unwrap())
+            .collect();
+        // OPNsense's login form token is a hidden input with a random name, so fall back to the
+        // first hidden input like the live-proven Python client did.
+        hidden
+            .iter()
             .find(|n| n.attr("name").unwrap().to_ascii_lowercase().contains("csrf"))
+            .or(hidden.first())
             .and_then(|n| n.attr("value"))
             .map(str::to_owned)
     })
@@ -972,11 +979,12 @@ Content-Length: {}
         assert!(Session::decode_snapshot(&broken).is_err());
     }
     #[test]
-    fn csrf_fallback_only_takes_csrf_named_inputs() {
+    fn csrf_fallback_prefers_csrf_named_inputs() {
         assert_eq!(csrf_token(r#"set("X-CSRFToken", "t")"#).as_deref(), Some("t"));
         let form = "<input type='hidden' name='x' value='y'><input type='hidden' name='__CSRF_magic' value='z'>";
         assert_eq!(csrf_token(form).as_deref(), Some("z"));
-        assert_eq!(csrf_token("<input type='hidden' name='x' value='y'>"), None);
+        assert_eq!(csrf_token("<input type='hidden' name='x' value='y'>").as_deref(), Some("y"));
+        assert_eq!(csrf_token("<p>no token</p>"), None);
     }
 }
 
