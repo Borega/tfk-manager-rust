@@ -395,7 +395,7 @@ impl Workspace {
                         let index = self.visible[row.index()];
                         let entry = &self.books[self.network].entries[index];
                         row.col(|ui| {
-                            if ui.link(&entry.lease.name).clicked() {
+                            if ui.link(entry.lease.label()).clicked() {
                                 self.detail = Some(index);
                             }
                         });
@@ -455,7 +455,7 @@ impl Workspace {
                 .open(&mut keep)
                 .show(&ctx, |ui| {
                     let display = |ui: &mut Ui, lease: &Lease| {
-                        ui.strong(&lease.name);
+                        ui.strong(lease.label());
                         ui.monospace(format!("{}   {}", lease.ip, lease.mac));
                     };
                     ui.colored_label(tint(entry.status), entry.status.label());

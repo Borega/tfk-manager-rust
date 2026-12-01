@@ -293,27 +293,30 @@ impl Backend {
                     .as_array()
                     .ok_or("Missing delegated static lease rows.")?
                 {
-                    let lease = Lease {
-                        name: row["hostname"].as_str().ok_or("Missing hostname")?.into(),
-                        ip: row["ip"]
-                            .as_str()
-                            .unwrap_or("")
-                            .parse()
-                            .map_err(|_| "Invalid lease IP")?,
-                        mac: row["mac"]
-                            .as_str()
-                            .ok_or("Missing MAC")?
-                            .to_ascii_uppercase(),
-                    };
-                    match row["iface"]
+                    let managed = match row["iface"]
                         .as_str()
                         .unwrap_or("")
                         .to_ascii_lowercase()
                         .as_str()
                     {
-                        "lan" | "gruen" => snap.managed[0].push(lease),
-                        "opt4" | "wlanbyod" => snap.managed[1].push(lease),
-                        _ => snap.other.push(lease),
+                        "lan" | "gruen" => Some(0),
+                        "opt4" | "wlanbyod" => Some(1),
+                        _ => None,
+                    };
+                    let ip = row["ip"].as_str().unwrap_or("").parse();
+                    let mac = row["mac"].as_str().filter(|m| !m.is_empty());
+                    // Other interfaces only feed conflict checks; skip rows that cannot conflict.
+                    if managed.is_none() && (ip.is_err() || mac.is_none()) {
+                        continue;
+                    }
+                    let lease = Lease {
+                        name: row["hostname"].as_str().unwrap_or("").into(),
+                        ip: ip.map_err(|_| "Invalid lease IP")?,
+                        mac: mac.ok_or("Missing MAC")?.to_ascii_uppercase(),
+                    };
+                    match managed {
+                        Some(i) => snap.managed[i].push(lease),
+                        None => snap.other.push(lease),
                     }
                 }
                 Ok(snap)

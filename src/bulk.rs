@@ -32,9 +32,14 @@ impl Operation {
         match self {
             Self::Update { old, .. } => format!(
                 "Update {} {} {} → {} {} {}",
-                old.name, old.ip, old.mac, row.name, row.ip, row.mac
+                old.label(),
+                old.ip,
+                old.mac,
+                row.label(),
+                row.ip,
+                row.mac
             ),
-            _ => format!("{} {} · {} · {}", self.verb(), row.name, row.ip, row.mac),
+            _ => format!("{} {} · {} · {}", self.verb(), row.label(), row.ip, row.mac),
         }
     }
     fn change(&self, network: usize) -> Change {
@@ -202,7 +207,9 @@ impl Review {
                                     egui::Color32::LIGHT_RED,
                                     format!(
                                         "Selecting this update also deletes {} · {} · {}",
-                                        row.name, row.ip, row.mac
+                                        row.label(),
+                                        row.ip,
+                                        row.mac
                                     ),
                                 );
                             }
@@ -281,7 +288,12 @@ impl Reservations {
     }
     fn keys(row: &Lease) -> [String; 3] {
         [
-            format!("name:{}", row.name.to_lowercase()),
+            // Nameless reservations must not collide with each other by name.
+            if row.name.is_empty() {
+                format!("nameless:{}", row.mac.to_ascii_uppercase())
+            } else {
+                format!("name:{}", row.name.to_lowercase())
+            },
             format!("mac:{}", row.mac.to_ascii_uppercase().replace('-', ":")),
             format!("ip:{}", row.ip),
         ]
@@ -302,7 +314,8 @@ impl Reservations {
             if !self.rows.contains(old) {
                 return Err(format!(
                     "Reservation changed: {} · {}. Refresh and review again.",
-                    old.name, old.ip
+                    old.label(),
+                    old.ip
                 ));
             }
             let mac = Self::keys(old)[1].clone();

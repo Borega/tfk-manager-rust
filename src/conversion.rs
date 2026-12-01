@@ -93,7 +93,7 @@ pub fn review<'a>(draft: &Draft, snapshot: &'a Snapshot) -> Review<'a> {
     for row in snapshot.rows(draft.network) {
         let addr = Some(row.ip) == ip;
         let mac = same_mac(&row.mac, &draft.mac);
-        let name = row.name.eq_ignore_ascii_case(draft.name.trim());
+        let name = !row.name.is_empty() && row.name.eq_ignore_ascii_case(draft.name.trim());
         if addr && mac {
             r.exists.get_or_insert(row);
         }

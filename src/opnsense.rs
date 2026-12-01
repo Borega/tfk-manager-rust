@@ -368,6 +368,7 @@ impl Session {
                     bucket.get("leases").unwrap_or(bucket),
                     &mut other,
                     &mut seen,
+                    false,
                 )?;
             }
         }
@@ -545,28 +546,34 @@ fn field<'a>(item: &'a Value, aliases: &[&str]) -> &'a str {
         })
         .unwrap_or("")
 }
+/// Hostnames are optional. `strict` (managed VLANs) fails on a missing MAC or invalid IP;
+/// other interfaces skip such rows, since they only feed conflict checks.
 fn collect_static(
     node: &Value,
     out: &mut Vec<Lease>,
     seen: &mut HashSet<Lease>,
+    strict: bool,
 ) -> Result<(), String> {
     match node {
         Value::Array(items) => {
             for item in items {
-                collect_static(item, out, seen)?;
+                collect_static(item, out, seen, strict)?;
             }
         }
         Value::Object(map) => {
             let ip = field(node, &["ip", "ipv4", "address"]);
             let mac = field(node, &["mac"]);
             if !ip.is_empty() || !mac.is_empty() {
-                let name = field(node, &["hostname", "name"]);
-                if name.is_empty() || mac.is_empty() {
+                let parsed = ip.parse();
+                if !strict && (mac.is_empty() || parsed.is_err()) {
+                    return Ok(());
+                }
+                if mac.is_empty() {
                     return Err("Incomplete static lease in snapshot.".into());
                 }
                 let lease = Lease {
-                    name: name.into(),
-                    ip: ip.parse().map_err(|_| "Invalid static IPv4 address.")?,
+                    name: field(node, &["hostname", "name"]).into(),
+                    ip: parsed.map_err(|_| "Invalid static IPv4 address.")?,
                     mac: mac.to_ascii_uppercase(),
                 };
                 if seen.insert(lease.clone()) {
@@ -574,7 +581,7 @@ fn collect_static(
                 }
             } else {
                 for item in map.values() {
-                    collect_static(item, out, seen)?;
+                    collect_static(item, out, seen, strict)?;
                 }
             }
         }
@@ -593,7 +600,7 @@ fn parse_static(payload: &Value) -> Result<[Vec<Lease>; 2], String> {
             if !(leases.is_array() || leases.is_object()) {
                 return Err(format!("Invalid {} snapshot", NETWORKS[i]));
             }
-            collect_static(leases, &mut result[i], &mut seen)?;
+            collect_static(leases, &mut result[i], &mut seen, true)?;
             found = true;
         }
         if !found {
@@ -922,6 +929,21 @@ Content-Length: {}
         assert!(green.is_empty());
         assert_eq!(byod.len(), 1);
         assert!(parse_static(&serde_json::json!({"lan":[]})).is_err());
+    }
+    #[test]
+    fn nameless_reservations_are_kept_and_broken_other_rows_skipped() {
+        let data = serde_json::json!({
+            "lan":[{"ip":"10.0.0.3","mac":"02:00:00:00:00:03"}],
+            "opt4":[],
+            "opt10":[{"ip":"10.9.0.1","mac":"02:00:00:00:00:09"},{"ip":"bad","mac":"02:00:00:00:00:0A"},{"ip":"10.9.0.2"}]
+        });
+        let snapshot = Session::decode_snapshot(&data).unwrap();
+        assert_eq!(snapshot.managed[0][0].name, "");
+        assert_eq!(snapshot.managed[0][0].label(), "(no hostname)");
+        assert_eq!(snapshot.other.len(), 1);
+        assert_eq!(snapshot.other[0].ip.to_string(), "10.9.0.1");
+        let broken = serde_json::json!({"lan":[{"ip":"bad","mac":"02:00:00:00:00:03"}],"opt4":[]});
+        assert!(Session::decode_snapshot(&broken).is_err());
     }
 }
 

@@ -7,6 +7,16 @@ pub struct Lease {
     pub ip: Ipv4Addr,
     pub mac: String,
 }
+impl Lease {
+    /// OPNsense does not require hostnames; show nameless reservations explicitly.
+    pub fn label(&self) -> &str {
+        if self.name.is_empty() {
+            "(no hostname)"
+        } else {
+            &self.name
+        }
+    }
+}
 
 pub fn parse(input: &str) -> Result<(Vec<Lease>, Vec<String>), String> {
     let mut csv = csv::ReaderBuilder::new()
@@ -142,7 +152,9 @@ impl Inventory {
         let mut macs = HashMap::<&str, Vec<usize>>::new();
         let mut ips = HashMap::<Ipv4Addr, Vec<usize>>::new();
         for (i, row) in existing.iter().enumerate() {
-            names.entry(&row.name).or_default().push(i);
+            if !row.name.is_empty() {
+                names.entry(&row.name).or_default().push(i);
+            }
             macs.entry(&row.mac).or_default().push(i);
             ips.entry(row.ip).or_default().push(i);
         }
@@ -165,7 +177,7 @@ impl Inventory {
             ids.sort_unstable();
             ids.dedup();
             used.extend(ids.iter().copied());
-            let repeated = seen_names.contains(&row.name)
+            let repeated = (!row.name.is_empty() && seen_names.contains(&row.name))
                 || seen_macs.contains(&row.mac)
                 || seen_ips.contains(&row.ip);
             if !repeated {

@@ -715,7 +715,7 @@ impl Appliance {
                         (report.exists, "Already reserved"),
                     ] {
                         if let Some(row) = conflict {
-                            ui.label(format!("{label}: {} · {} · {}", row.name, row.ip, row.mac));
+                            ui.label(format!("{label}: {} · {} · {}", row.label(), row.ip, row.mac));
                         }
                     }
                     if let Some(ip) = report.free_ip
@@ -732,7 +732,7 @@ impl Appliance {
                         && snapshot.managed[draft.network].contains(old)
                     {
                         ui.separator();
-                        ui.strong(format!("Update existing reservation · {}", old.name));
+                        ui.strong(format!("Update existing reservation · {}", old.label()));
                         ui.label(format!("{}   {}", old.ip, old.mac));
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut draft.update_ip, "Update IP");
@@ -1206,7 +1206,8 @@ impl Appliance {
                                                 (ip, "IP taken"),
                                                 (mac, "MAC taken"),
                                                 (
-                                                    l.name.eq_ignore_ascii_case(&r.name),
+                                                    !l.name.is_empty()
+                                                        && l.name.eq_ignore_ascii_case(&r.name),
                                                     "Name taken",
                                                 ),
                                             ] {
