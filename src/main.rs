@@ -13,12 +13,14 @@ mod pin;
 mod profile;
 mod services;
 mod settings;
+mod style;
 mod syslog;
 mod update;
 mod workspace;
-use egui::{Color32, RichText};
+use egui::RichText;
 
-use workspace::{MINT, MUTED, PANEL, Workspace};
+use style::{Kind, MINT, MUTED, PANEL, SIDEBAR};
+use workspace::Workspace;
 
 use eframe::egui;
 
@@ -60,6 +62,101 @@ impl Default for Desktop {
     }
 }
 
+impl Desktop {
+    /// Connection, background work, firewall stream and update state.
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            let (kind, text) = match self.appliance.session() {
+                Some(backend::Backend::Direct(_)) => (
+                    Kind::Success,
+                    format!("Direct · {}", self.appliance.active_address),
+                ),
+                Some(backend::Backend::Delegated(_)) => (
+                    Kind::Success,
+                    format!("Delegated · {}", self.appliance.active_address),
+                ),
+                None => (Kind::Neutral, "Local workspace".to_owned()),
+            };
+            style::status_chip(ui, kind, &text);
+            if let Some(stream) = self.firewall.stream_status() {
+                let kind = if stream == "Streaming" {
+                    Kind::Success
+                } else {
+                    Kind::Warning
+                };
+                style::status_chip(ui, kind, &format!("Firewall stream · {stream}"));
+            }
+            if self.appliance.pending.is_some() {
+                ui.spinner();
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(self.appliance.connection_status()).color(MUTED),
+                    )
+                    .truncate(),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).color(MUTED));
+                if self.update.installing() {
+                    style::status_chip(ui, Kind::Warning, "Installing update…");
+                } else if self.update.available()
+                    && ui.add(style::primary_button("Update available")).clicked()
+                {
+                    self.page = Page::Settings;
+                }
+            });
+        });
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(7.0);
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(29.0, 29.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 7, MINT);
+            for (i, h) in [9.0, 16.0, 12.0].into_iter().enumerate() {
+                let base = rect.left_bottom() + egui::vec2(6.0 + i as f32 * 6.0, -6.0);
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(base - egui::vec2(0.0, h), egui::vec2(4.0, h)),
+                    1,
+                    PANEL,
+                );
+            }
+            ui.label(RichText::new("TFK Manager").size(17.0).strong());
+        });
+        ui.add_space(style::SPACE_XL);
+        ui.label(RichText::new("WORKSPACE").small().strong().color(MUTED));
+        ui.add_space(style::SPACE_XS);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (page, name) in [
+            (Page::Leases, "Lease management"),
+            (Page::Appliance, "OPNsense"),
+            (Page::Firewall, "Firewall log"),
+            (Page::Services, "Services"),
+            (Page::SystemLog, "System log"),
+            (Page::Activity, "Network activity"),
+            (Page::History, "Run history"),
+            (Page::Settings, "Settings"),
+        ] {
+            let active = self.page == page;
+            let button = egui::Button::selectable(active, name)
+                .min_size(egui::vec2(ui.available_width(), 34.0));
+            let response = ui.add_enabled(!self.update.installing(), button);
+            if active {
+                // Accent bar marks the current page beyond colour alone.
+                let r = response.rect;
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(r.left_top(), egui::vec2(3.0, r.height())),
+                    1,
+                    MINT,
+                );
+            }
+            if response.clicked() {
+                self.page = page;
+            }
+        }
+    }
+}
+
 impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.update.poll(ui.ctx());
@@ -82,81 +179,23 @@ impl eframe::App for Desktop {
             self.workspace.reviewing(),
             self.page == Page::Activity,
         );
-        egui::Panel::left("navigation")
-            .exact_size(170.0)
+        egui::Panel::bottom("status")
+            .exact_size(38.0)
             .resizable(false)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(16, 33, 38))
-                    .inner_margin(16),
+                    .fill(SIDEBAR)
+                    .stroke(egui::Stroke::new(1.0, style::BORDER))
+                    .inner_margin(egui::Margin::symmetric(16, 4)),
             )
-            .show(ui, |ui| {
-                ui.add_space(7.0);
-                ui.horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(29.0, 29.0), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, 7, MINT);
-                    for (i, h) in [9.0, 16.0, 12.0].into_iter().enumerate() {
-                        let base = rect.left_bottom() + egui::vec2(6.0 + i as f32 * 6.0, -6.0);
-                        ui.painter().rect_filled(
-                            egui::Rect::from_min_size(
-                                base - egui::vec2(0.0, h),
-                                egui::vec2(4.0, h),
-                            ),
-                            1,
-                            PANEL,
-                        );
-                    }
-                    ui.label(RichText::new("TFK Manager").size(17.0).strong());
-                });
-                ui.add_space(32.0);
-                ui.label(RichText::new("WORKSPACE").small().color(MUTED));
-                for (page, name) in [
-                    (Page::Leases, "Lease management"),
-                    (Page::Appliance, "OPNsense"),
-                    (Page::Firewall, "Firewall log"),
-                    (Page::Services, "Services"),
-                    (Page::SystemLog, "System log"),
-                    (Page::Activity, "Network activity"),
-                    (Page::History, "Run history"),
-                    (Page::Settings, "Settings"),
-                ] {
-                    let active = self.page == page;
-                    let button = egui::Button::new(RichText::new(name).color(if active {
-                        MINT
-                    } else {
-                        MUTED
-                    }))
-                    .fill(if active {
-                        Color32::from_rgb(31, 67, 65)
-                    } else {
-                        Color32::TRANSPARENT
-                    })
-                    .min_size(egui::vec2(ui.available_width(), 34.0));
-                    if ui.add_enabled(!self.update.installing(), button).clicked() {
-                        self.page = page;
-                    }
-                }
-                if self.update.available() && ui.button("Update available").clicked() {
-                    self.page = Page::Settings;
-                }
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    ui.label(
-                        RichText::new(if self.appliance.session().is_some() {
-                            "Connected · OPNsense"
-                        } else {
-                            "Local workspace"
-                        })
-                        .color(MUTED),
-                    );
-                });
-            });
+            .show(ui, |ui| self.status_bar(ui));
+        egui::Panel::left("navigation")
+            .exact_size(190.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(16))
+            .show(ui, |ui| self.sidebar(ui));
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(13, 25, 30))
-                    .inner_margin(22),
-            )
+            .frame(egui::Frame::new().fill(style::BG).inner_margin(24))
             .show(ui, |ui| match self.page {
                 Page::Leases => self.workspace.show(ui, &mut self.appliance),
                 Page::Appliance => self.appliance.show(ui),
@@ -187,15 +226,7 @@ fn main() -> eframe::Result {
             ..Default::default()
         },
         Box::new(|cc| {
-            cc.egui_ctx.set_theme(egui::Theme::Dark);
-            cc.egui_ctx.global_style_mut(|s| {
-                s.spacing.item_spacing = egui::vec2(9.0, 7.0);
-                s.spacing.button_padding = egui::vec2(10.0, 5.0);
-                s.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(218, 231, 233);
-                s.visuals.hyperlink_color = MINT;
-                s.visuals.selection.bg_fill = Color32::from_rgb(36, 80, 74);
-                s.visuals.faint_bg_color = Color32::from_rgb(21, 38, 44);
-            });
+            style::apply(&cc.egui_ctx);
             Ok(Box::<Desktop>::default())
         }),
     )

@@ -1,7 +1,8 @@
 use crate::appliance::{Appliance, Reply};
 use crate::backend::Backend;
 use crate::opnsense::VLANS;
-use eframe::egui::{self, Ui};
+use crate::style::{self, card};
+use eframe::egui::{self, RichText, Ui};
 
 impl Appliance {
     pub(crate) fn update_range(&mut self) {
@@ -46,7 +47,7 @@ impl Appliance {
         )
     }
     pub fn range_ui(&mut self, ui: &mut Ui) {
-        ui.heading("Grünes Netz address usage");
+        style::section(ui, "Grünes Netz address usage");
         if self.capacity > 0 {
             ui.label(format!(
                 "{} / {} addresses in use · peak {}",
@@ -72,13 +73,17 @@ impl Appliance {
         });
     }
     pub fn history_ui(&mut self, ui: &mut Ui) {
-        ui.heading("Run history");
+        style::page_header(
+            ui,
+            "Run history",
+            "Recorded lease changes and batch results.",
+        );
         if ui.button("Reload history").clicked() {
             self.history = None;
         }
         let rows = self.history.get_or_insert_with(crate::profile::history);
         if rows.is_empty() {
-            ui.label("No recorded runs.");
+            style::empty_state(ui, "No recorded runs.");
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (i, (date, text)) in rows.iter().enumerate() {
@@ -97,13 +102,19 @@ impl Appliance {
         });
     }
     pub fn analytics_ui(&mut self, ui: &mut Ui, firewall: &crate::firewall::Firewall) {
-        crate::analysis::show(ui, self.snapshot.as_ref(), &self.dynamic, firewall);
-        self.range_ui(ui);
+        style::page_header(
+            ui,
+            "Network activity",
+            "Lease and firewall analysis per segment and device.",
+        );
+        card(ui, |ui| {
+            crate::analysis::show(ui, self.snapshot.as_ref(), &self.dynamic, firewall)
+        });
+        card(ui, |ui| self.range_ui(ui));
         let Some(Backend::Delegated(p)) = self.session.clone() else {
             return;
         };
-        ui.separator();
-        ui.heading("Server analysis");
+        style::section(ui, "Server analysis");
         let mut now = false;
         ui.horizontal(|ui| {
             for (i, label) in ["1 hour", "6 hours", "24 hours", "7 days", "30 days"]
@@ -142,7 +153,7 @@ impl Appliance {
             ui.ctx()
                 .request_repaint_after(t.saturating_duration_since(std::time::Instant::now()));
         }
-        ui.label(&self.message);
+        ui.label(RichText::new(&self.message).color(style::MUTED));
         if let Some(analysis) = &self.analytics {
             let dashboard = &analysis.dashboard;
             let health = &analysis.health;
@@ -225,7 +236,8 @@ impl Appliance {
                                                                 (v.as_f64().unwrap_or(0.0) / max)
                                                                     as f32,
                                                             )
-                                                            .text(v.to_string()),
+                                                            .text(v.to_string())
+                                                            .desired_height(18.0),
                                                         );
                                                     });
                                                 }

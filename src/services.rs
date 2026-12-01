@@ -1,7 +1,8 @@
 use crate::backend::Backend;
 use crate::opnsense::Session;
+use crate::style;
 use eframe::egui;
-use egui_extras::{Column, TableBuilder};
+use egui_extras::Column;
 use serde_json::Value;
 use std::{sync::mpsc, time::Duration};
 
@@ -144,18 +145,18 @@ impl Services {
         }
     }
     pub fn show(&mut self, ui: &mut egui::Ui, session: Option<&Backend>) {
-        ui.heading("Services");
+        style::page_header(ui, "Services", "Start, restart and stop OPNsense services.");
         self.poll();
         let session = match session {
             Some(Backend::Direct(s)) => s,
             Some(_) => {
-                ui.label(DIRECT_ONLY);
+                style::empty_state(ui, DIRECT_ONLY);
                 return;
             }
             None => {
                 self.rows.clear();
                 self.status.clear();
-                ui.label("Sign in to OPNsense to manage services.");
+                style::empty_state(ui, "Sign in to OPNsense to manage services.");
                 return;
             }
         };
@@ -178,7 +179,7 @@ impl Services {
             if !idle {
                 ui.spinner();
             }
-            ui.label(&self.status);
+            ui.label(egui::RichText::new(&self.status).color(style::MUTED));
         });
         let needle = self.query.trim().to_lowercase();
         let rows: Vec<_> = self
@@ -191,49 +192,62 @@ impl Services {
             })
             .collect();
         let mut confirm = None;
-        TableBuilder::new(ui)
-            .striped(true)
-            .resizable(true)
-            .column(Column::initial(280.).clip(true))
-            .column(Column::initial(200.).clip(true))
-            .column(Column::initial(80.))
-            .column(Column::remainder())
-            .header(26., |mut row| {
-                for title in ["Description", "Id", "State", "Actions"] {
-                    row.col(|ui| {
-                        ui.strong(title);
-                    });
-                }
-            })
-            .body(|b| {
-                b.rows(28., rows.len(), |mut row| {
-                    let s = rows[row.index()];
-                    row.col(|ui| {
-                        ui.label(&s.description);
-                    });
-                    row.col(|ui| {
-                        ui.monospace(&s.id);
-                    });
-                    row.col(|ui| {
-                        ui.label(state(Some(s.running)));
-                    });
-                    row.col(|ui| {
-                        ui.add_enabled_ui(idle && valid_id(&s.id), |ui| {
-                            for (action, label) in ACTIONS {
-                                let blocked = action == "stop" && !can_stop(s);
-                                let r = ui.add_enabled(!blocked, egui::Button::new(label).small());
-                                if blocked {
-                                    r.on_disabled_hover_text(
+        if rows.is_empty() && idle {
+            style::empty_state(ui, "No services to show.");
+        } else {
+            style::table(ui)
+                .resizable(true)
+                .column(Column::initial(280.).clip(true))
+                .column(Column::initial(200.).clip(true))
+                .column(Column::initial(80.))
+                .column(Column::remainder())
+                .header(style::HEADER_HEIGHT, |mut row| {
+                    for title in ["Description", "Id", "State", "Actions"] {
+                        row.col(|ui| {
+                            style::header_text(ui, title);
+                        });
+                    }
+                })
+                .body(|b| {
+                    b.rows(36., rows.len(), |mut row| {
+                        let s = rows[row.index()];
+                        row.col(|ui| {
+                            ui.label(&s.description);
+                        });
+                        row.col(|ui| {
+                            ui.monospace(&s.id);
+                        });
+                        row.col(|ui| {
+                            let kind = if s.running {
+                                style::Kind::Success
+                            } else {
+                                style::Kind::Neutral
+                            };
+                            style::status_chip(ui, kind, state(Some(s.running)));
+                        });
+                        row.col(|ui| {
+                            ui.add_enabled_ui(idle && valid_id(&s.id), |ui| {
+                                for (action, label) in ACTIONS {
+                                    let blocked = action == "stop" && !can_stop(s);
+                                    let button = if action == "stop" {
+                                        style::danger_button(label)
+                                    } else {
+                                        egui::Button::new(label)
+                                    };
+                                    let r = ui.add_enabled(!blocked, button);
+                                    if blocked {
+                                        r.on_disabled_hover_text(
                                         "Locked or core service: stopping is blocked. Use Restart.",
                                     );
-                                } else if r.clicked() {
-                                    confirm = Some((action, label, s.clone()));
+                                    } else if r.clicked() {
+                                        confirm = Some((action, label, s.clone()));
+                                    }
                                 }
-                            }
+                            });
                         });
                     });
                 });
-            });
+        }
         if confirm.is_some() {
             self.confirm = confirm;
         }
@@ -251,7 +265,12 @@ impl Services {
                     service.description, service.id
                 ));
                 ui.horizontal(|ui| {
-                    go = ui.add_enabled(idle, egui::Button::new(*label)).clicked();
+                    let button = if *action == "stop" {
+                        style::danger_button(label)
+                    } else {
+                        style::primary_button(label)
+                    };
+                    go = ui.add_enabled(idle, button).clicked();
                     cancel = ui.button("Cancel").clicked();
                 });
             });

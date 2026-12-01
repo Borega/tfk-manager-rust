@@ -1,7 +1,8 @@
 use crate::backend::{Backend, Proxy};
 use crate::opnsense::Session;
+use crate::style;
 use eframe::egui;
-use egui_extras::{Column, TableBuilder};
+use egui_extras::Column;
 use serde_json::Value;
 use std::{
     collections::VecDeque,
@@ -136,6 +137,10 @@ impl Firewall {
             .iter()
             .map(|e| (e.cells[1].as_str(), &e.endpoints, e.cells[0].as_str()))
     }
+    /// Stream state while a stream runs or waits to retry.
+    pub fn stream_status(&self) -> Option<&str> {
+        (self.rx.is_some() || self.retry.is_some()).then_some(self.status.as_str())
+    }
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -227,7 +232,10 @@ impl Firewall {
                     self.status = "Stopped".into();
                 }
             } else if ui
-                .add_enabled(session.is_some(), egui::Button::new("Start live stream"))
+                .add_enabled(
+                    session.is_some(),
+                    style::primary_button("Start live stream"),
+                )
                 .clicked()
                 && let Some(s) = session
             {
@@ -241,13 +249,16 @@ impl Firewall {
                 self.total = 0;
                 self.last = None;
             }
-            ui.label(if session.is_none() {
-                "Sign in to OPNsense to stream events."
-            } else {
-                &self.status
-            });
+            ui.label(
+                egui::RichText::new(if session.is_none() {
+                    "Sign in to OPNsense to stream events."
+                } else {
+                    &self.status
+                })
+                .color(style::MUTED),
+            );
             if let Some(last) = self.last {
-                ui.label(format!(
+                ui.weak(format!(
                     "{} events · last {}s ago",
                     self.total,
                     last.elapsed().as_secs()
@@ -256,11 +267,16 @@ impl Firewall {
         });
     }
     pub fn show(&mut self, ui: &mut egui::Ui, session: Option<&Backend>, analytics: bool) {
-        ui.heading(if analytics {
-            "Firewall activity"
+        if analytics {
+            ui.add_space(style::SPACE_MD);
+            style::section(ui, "Firewall activity");
         } else {
-            "Live firewall log"
-        });
+            style::page_header(
+                ui,
+                "Firewall log",
+                "Live pass, block and redirect events from OPNsense.",
+            );
+        }
         if let Some(session) = session
             && self.rx.is_none()
             && (self.retry.is_some_and(|t| t <= Instant::now())
@@ -284,7 +300,8 @@ impl Firewall {
                 ui.label(name);
                 ui.add(
                     egui::ProgressBar::new(count as f32 / self.rows.len().max(1) as f32)
-                        .text(count.to_string()),
+                        .text(count.to_string())
+                        .desired_height(18.0),
                 );
             }
             return;
@@ -297,14 +314,25 @@ impl Firewall {
         });
         let needle = self.query.trim().to_lowercase();
         let rows:Vec<_>=self.rows.iter().rev().filter(|r| match self.filter{1=>r.cells[1]=="pass",2=>matches!(r.cells[1].as_str(),"block"|"drop"),3=>r.cells[1]=="rdr",_=>true} && r.search.contains(&needle)).collect();
+        if rows.is_empty() {
+            style::empty_state(
+                ui,
+                if self.rows.is_empty() {
+                    "No firewall events yet."
+                } else {
+                    "No events match these filters."
+                },
+            );
+            return;
+        }
         egui::ScrollArea::horizontal().show(ui, |ui| {
             ui.set_min_width(1050.0);
-            let mut table = TableBuilder::new(ui).striped(true).resizable(true);
+            let mut table = style::table(ui).resizable(true);
             for size in [150., 55., 45., 85., 60., 145., 145., 190., 50.] {
                 table = table.column(Column::initial(size).clip(true));
             }
             table
-                .header(26., |mut row| {
+                .header(style::HEADER_HEIGHT, |mut row| {
                     for title in [
                         "Time",
                         "Action",
@@ -317,12 +345,12 @@ impl Firewall {
                         "Count",
                     ] {
                         row.col(|ui| {
-                            ui.strong(title);
+                            style::header_text(ui, title);
                         });
                     }
                 })
                 .body(|b| {
-                    b.rows(24., rows.len(), |mut row| {
+                    b.rows(style::ROW_HEIGHT, rows.len(), |mut row| {
                         for cell in &rows[row.index()].cells {
                             row.col(|ui| {
                                 ui.label(cell).on_hover_text(cell);

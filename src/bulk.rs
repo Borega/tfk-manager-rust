@@ -204,7 +204,7 @@ impl Review {
                             }
                             for row in &choice.blockers {
                                 ui.colored_label(
-                                    egui::Color32::LIGHT_RED,
+                                    crate::style::DANGER,
                                     format!(
                                         "Selecting this update also deletes {} · {} · {}",
                                         row.label(),
@@ -234,7 +234,7 @@ impl Review {
                     ui.checkbox(&mut self.confirmed, "I confirm the selected changes");
                 }
                 if !self.message.is_empty() {
-                    ui.label(&self.message);
+                    crate::style::error_banner(ui, &self.message);
                 }
                 let ready =
                     self.choices.iter().any(|c| c.selected) && (self.dry_run || self.confirmed);
@@ -243,7 +243,13 @@ impl Review {
                 } else {
                     "Apply selected changes"
                 };
-                if ui.add_enabled(ready, egui::Button::new(label)).clicked() {
+                // A live apply writes to the firewall, so it gets the destructive style.
+                let button = if self.dry_run {
+                    crate::style::primary_button(label)
+                } else {
+                    crate::style::danger_button(label)
+                };
+                if ui.add_enabled(ready, button).clicked() {
                     let batch = self.batch();
                     match batch.validate(&self.baseline) {
                         Err(e) => self.message = e,

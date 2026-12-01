@@ -153,8 +153,11 @@ impl Update {
         self.installing
     }
     pub fn show(&mut self, ui: &mut egui::Ui, idle: bool) {
-        ui.heading("Software updates");
-        ui.label(format!("Installed version {}", env!("CARGO_PKG_VERSION")));
+        crate::style::section(ui, "Software updates");
+        ui.label(
+            egui::RichText::new(format!("Installed version {}", env!("CARGO_PKG_VERSION")))
+                .color(crate::style::MUTED),
+        );
         ui.add_enabled_ui(idle && self.pending.is_none(), |ui| {
             if ui.button("Check for updates").clicked() {
                 self.offer = None;
@@ -163,7 +166,9 @@ impl Update {
             }
             if self.offer.is_some()
                 && ui
-                    .button("Download update, close app and open installer")
+                    .add(crate::style::primary_button(
+                        "Download update, close app and open installer",
+                    ))
                     .clicked()
             {
                 let offer = self.offer.take().unwrap();
