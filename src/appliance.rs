@@ -61,7 +61,6 @@ pub struct Appliance {
     delegated: bool,
     proxy_secret: String,
     api_account: [String; 3],
-    keep_entered_port: bool,
     lease_failures: u32,
     lease_delay: std::time::Duration,
     lease_success: Option<std::time::Instant>,
@@ -860,7 +859,7 @@ impl Appliance {
                             });
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.address)
-                                    .desired_width(350.0).hint_text(if self.delegated {"https://server:port"} else {"https://firewall:81"}),
+                                    .desired_width(350.0).hint_text(if self.delegated {"https://server:port"} else {"https://firewall (port 81 unless given)"}),
                             );
                             ui.end_row();
                             ui.label("Username");
@@ -902,9 +901,6 @@ impl Appliance {
                             });
                             ui.end_row();
                         });
-                    if !self.delegated && let Ok(url) = reqwest::Url::parse(self.address.trim()) && url.scheme() == "https" && url.port().is_none() {
-                        ui.checkbox(&mut self.keep_entered_port, "Use HTTPS port 443 (default appliance port is 81)");
-                    }
                     ui.checkbox(&mut self.remember,"Remember this connection in the OS credential store");
                     let mut trusted = false;
                     if let Some((origin, der)) = &self.untrusted {
@@ -928,9 +924,9 @@ impl Appliance {
                         )
                         .clicked()
                     {
-                        if !self.delegated && !self.keep_entered_port && let Ok(mut url) = reqwest::Url::parse(self.address.trim()) && url.scheme() == "https" && url.port().is_none() {
-                            let _ = url.set_port(Some(81));
-                            self.address = url.to_string().trim_end_matches('/').to_owned();
+                        // Show the port the sign-in will use; an explicit :443 stays as typed.
+                        if !self.delegated && let Ok(url) = crate::opnsense::normalize_origin(&self.address) && url.port().is_some() {
+                            self.address = url.origin().ascii_serialization();
                         }
                         self.untrusted = None;
                         let address = self.address.clone();

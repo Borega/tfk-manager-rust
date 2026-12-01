@@ -86,6 +86,31 @@ fn looks_expired(status: reqwest::StatusCode, content_type: Option<&reqwest::hea
             .is_some_and(|t| t.contains("text/html"))
 }
 
+/// Validates an appliance origin; without an explicit port it gets :81 like the original app.
+/// The raw text is checked because `Url::port()` also hides an explicit default `:443`.
+pub fn normalize_origin(address: &str) -> Result<Url, String> {
+    let address = address.trim();
+    let mut base = Url::parse(address).map_err(|_| "Enter the HTTPS address of the appliance.")?;
+    if base.scheme() != "https"
+        && !(cfg!(test) && base.scheme() == "http" && base.host_str() == Some("127.0.0.1"))
+    {
+        return Err("The appliance address must use HTTPS.".into());
+    }
+    if !base.username().is_empty()
+        || base.password().is_some()
+        || base.path() != "/"
+        || base.query().is_some()
+        || base.fragment().is_some()
+    {
+        return Err("Enter the appliance origin, including its port.".into());
+    }
+    let authority = address.split_once("://").map_or("", |(_, rest)| rest);
+    let host_port = authority.split('/').next().unwrap_or_default();
+    if !host_port.rsplit(']').next().unwrap_or_default().contains(':') {
+        base.set_port(Some(81)).map_err(|()| "Invalid appliance address.")?;
+    }
+    Ok(base)
+}
 fn error(e: reqwest::Error) -> String {
     format!("OPNsense request failed: {}", e.without_url())
 }
@@ -106,21 +131,7 @@ impl Session {
         ca: Option<&Path>,
         cookies: &str,
     ) -> Result<Self, LoginError> {
-        let base =
-            Url::parse(address.trim()).map_err(|_| "Enter the HTTPS address of the appliance.")?;
-        if base.scheme() != "https"
-            && !(cfg!(test) && base.scheme() == "http" && base.host_str() == Some("127.0.0.1"))
-        {
-            return Err("The appliance address must use HTTPS.".into());
-        }
-        if !base.username().is_empty()
-            || base.password().is_some()
-            || base.path() != "/"
-            || base.query().is_some()
-            || base.fragment().is_some()
-        {
-            return Err("Enter the appliance origin, including its port.".into());
-        }
+        let base = normalize_origin(address)?;
         let origin = base.origin();
         let pinned = crate::profile::pin_file(&base).filter(|p| p.exists());
         let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
@@ -919,6 +930,17 @@ Content-Length: {}
         assert_eq!(handle.join().unwrap(), (2, 2));
         assert_eq!(session.generation(), 1);
         assert!(!session.expired.load(Ordering::Acquire));
+    }
+    #[test]
+    fn appliance_port_defaults_to_81() {
+        let port = |s: &str| normalize_origin(s).map(|u| u.port_or_known_default());
+        assert_eq!(port("https://10.0.0.1"), Ok(Some(81)));
+        assert_eq!(port(" https://fw.example/ "), Ok(Some(81)));
+        assert_eq!(port("https://fw.example:443"), Ok(Some(443)));
+        assert_eq!(port("https://fw.example:8443/"), Ok(Some(8443)));
+        assert_eq!(port("https://[::1]"), Ok(Some(81)));
+        assert_eq!(port("https://[::1]:4443"), Ok(Some(4443)));
+        assert!(normalize_origin("https://fw.example/ui").is_err());
     }
     #[test]
     fn vlan_buckets_are_isolated_and_incomplete_snapshots_fail() {
