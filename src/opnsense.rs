@@ -6,6 +6,10 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -51,12 +55,35 @@ impl From<&str> for LoginError {
         Self::Failed(msg.into())
     }
 }
+struct Live {
+    client: Client,
+    csrf: Option<String>,
+    stream_client: reqwest::Client,
+    generation: u64,
+}
+/// What `authenticate` needs to sign in again when the GUI session expires.
+struct Credentials {
+    address: String,
+    user: String,
+    password: String,
+    ca: Option<std::path::PathBuf>,
+    cookies: String,
+}
 #[derive(Clone)]
 pub struct Session {
     base: Url,
-    client: Client,
-    csrf: Option<String>,
-    pub(crate) stream_client: reqwest::Client,
+    live: Arc<Mutex<Live>>,
+    credentials: Arc<Mutex<Credentials>>,
+    expired: Arc<AtomicBool>,
+}
+const EXPIRED: &str = "Session expired. Sign in again.";
+/// Without redirects followed, an expired GUI session answers with a login redirect or page.
+fn looks_expired(status: reqwest::StatusCode, content_type: Option<&reqwest::header::HeaderValue>) -> bool {
+    status.is_redirection()
+        || matches!(status.as_u16(), 401 | 403)
+        || content_type
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|t| t.contains("text/html"))
 }
 
 fn error(e: reqwest::Error) -> String {
@@ -231,14 +258,43 @@ impl Session {
             });
         Ok(Self {
             base,
-            client,
-            csrf,
-            stream_client,
+            live: Arc::new(Mutex::new(Live {
+                client,
+                csrf,
+                stream_client,
+                generation: 0,
+            })),
+            credentials: Arc::new(Mutex::new(Credentials {
+                address: address.into(),
+                user: user.into(),
+                password: password.into(),
+                ca: ca.map(Path::to_path_buf),
+                cookies: cookies.into(),
+            })),
+            expired: Arc::default(),
         })
+    }
+    fn generation(&self) -> u64 {
+        self.live.lock().unwrap().generation
+    }
+    /// Signs in again unless another clone already did since `seen` was read.
+    fn relogin(&self, seen: u64) -> Result<(), String> {
+        let c = self.credentials.lock().unwrap();
+        if self.generation() != seen {
+            return Ok(());
+        }
+        let fresh = Self::authenticate(&c.address, &c.user, &c.password, c.ca.as_deref(), &c.cookies)
+            .map_err(|_| EXPIRED)?;
+        let mut live = self.live.lock().unwrap();
+        std::mem::swap(&mut *live, &mut fresh.live.lock().unwrap());
+        live.generation = seen + 1;
+        self.expired.store(false, Ordering::Release);
+        Ok(())
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::blocking::RequestBuilder {
-        let mut request = self
+        let live = self.live.lock().unwrap();
+        let mut request = live
             .client
             .request(method, self.base.join(path).unwrap())
             .header("Accept", "application/json")
@@ -248,16 +304,24 @@ impl Session {
                 "Referer",
                 self.base.join("ui/core/dashboard").unwrap().as_str(),
             );
-        if let Some(token) = &self.csrf {
+        if let Some(token) = &live.csrf {
             request = request.header("X-CSRFToken", token);
         }
         request
     }
     fn get(&self, path: &str) -> Result<Value, String> {
-        let request = self.request(reqwest::Method::GET, path);
-        request
-            .send()
-            .and_then(|r| r.error_for_status())
+        let seen = self.generation();
+        let mut response = self.request(reqwest::Method::GET, path).send().map_err(error)?;
+        if looks_expired(response.status(), response.headers().get("content-type")) {
+            self.expired.store(true, Ordering::Release);
+            self.relogin(seen)?;
+            response = self.request(reqwest::Method::GET, path).send().map_err(error)?;
+            if looks_expired(response.status(), response.headers().get("content-type")) {
+                return Err(EXPIRED.into());
+            }
+        }
+        response
+            .error_for_status()
             .map_err(error)?
             .json()
             .map_err(|_| "Expected lease data. Check session and account permissions.".into())
@@ -314,6 +378,10 @@ impl Session {
         change: &crate::conversion::Change,
     ) -> Result<(), WriteFailure> {
         let path = format!("/api/tfk/dhcp/{}", change.path);
+        if self.expired.load(Ordering::Acquire) {
+            self.relogin(self.generation())
+                .map_err(WriteFailure::Rejected)?;
+        }
         let response = self
             .request(reqwest::Method::POST, &path)
             .json(&change.payload())
@@ -324,6 +392,12 @@ impl Session {
                 )
             })?;
         let status = response.status();
+        if looks_expired(status, response.headers().get("content-type")) {
+            self.expired.store(true, Ordering::Release);
+            return Err(WriteFailure::Uncertain(
+                "Session expired during the write. Refresh leases to verify the result.".into(),
+            ));
+        }
         let data: Value = response.json().map_err(|_| {
             WriteFailure::Uncertain(format!(
                 "Unrecognized write response (HTTP {status}). Refresh leases to verify."
@@ -420,8 +494,11 @@ impl Session {
             .map_err(|e| e.to_string())
     }
     pub async fn stream(&self) -> Result<reqwest::Response, String> {
-        let response = self
-            .stream_client
+        let (client, seen) = {
+            let live = self.live.lock().unwrap();
+            (live.stream_client.clone(), live.generation)
+        };
+        let response = client
             .get(
                 self.base
                     .join("/api/diagnostics/firewall/streamLog")
@@ -438,19 +515,16 @@ impl Session {
             )
             .send()
             .await
-            .map_err(error)?
-            .error_for_status()
             .map_err(error)?;
-        if response
-            .headers()
-            .get("content-type")
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or_default()
-            .contains("text/html")
-        {
-            return Err("Firewall stream returned a login page.".into());
+        if looks_expired(response.status(), response.headers().get("content-type")) {
+            // Sign in again now so the next retry streams with a fresh session.
+            let session = self.clone();
+            tokio::task::spawn_blocking(move || session.relogin(seen))
+                .await
+                .map_err(|e| e.to_string())??;
+            return Err("Firewall session expired; signed in again.".into());
         }
-        Ok(response)
+        response.error_for_status().map_err(error)
     }
     pub fn dynamic_leases(&self) -> Result<Vec<Dynamic>, String> {
         parse_dynamic(&self.get("/api/tfk/dhcp/dynamic_leases")?)
@@ -782,6 +856,62 @@ mod tests {
             }
         }
         handle.join().unwrap();
+    }
+    #[test]
+    fn expired_session_signs_in_again_and_retries_the_read_once() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut logins, mut reads) = (0, 0);
+            for _ in 0..10 {
+                let (mut sock, _) = server.accept().unwrap();
+                let mut reader = BufReader::new(&sock);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut h = String::new();
+                    reader.read_line(&mut h).unwrap();
+                    if let Some(n) = h.to_lowercase().strip_prefix("content-length: ") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let path = line.split(' ').nth(1).unwrap();
+                let (status, extra, body) = match (line.split(' ').next().unwrap(), path) {
+                    ("POST", "/") => {
+                        logins += 1;
+                        ("302 Found", "Location: /welcome
+", "")
+                    }
+                    (_, "/ui/core/dashboard") => ("200 OK", "", r#"set("X-CSRFToken", "t")"#),
+                    (_, "/api/tfk/dhcp/dynamic_leases") => {
+                        reads += 1;
+                        if reads == 1 {
+                            ("302 Found", "Location: /
+", "")
+                        } else {
+                            ("200 OK", "", r#"{"rows":[]}"#)
+                        }
+                    }
+                    _ => ("200 OK", "", "<input type='hidden' name='x' value='y'>"),
+                };
+                write!(sock, "HTTP/1.1 {status}
+{extra}Connection: close
+Content-Length: {}
+
+{body}", body.len()).unwrap();
+            }
+            (logins, reads)
+        });
+        let session = Session::login(&base, "test", "fixture", None).unwrap();
+        assert!(session.dynamic_leases().unwrap().is_empty());
+        assert_eq!(handle.join().unwrap(), (2, 2));
+        assert_eq!(session.generation(), 1);
+        assert!(!session.expired.load(Ordering::Acquire));
     }
     #[test]
     fn vlan_buckets_are_isolated_and_incomplete_snapshots_fail() {
