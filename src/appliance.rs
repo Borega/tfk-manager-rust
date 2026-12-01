@@ -2,10 +2,11 @@ use crate::backend::{Backend, Proxy};
 use crate::conversion::{self, Action, Draft, Snapshot};
 use crate::{
     opnsense::{Dynamic, Session, VLANS},
-    workspace::{Workspace, card},
+    style::{self, card},
+    workspace::Workspace,
 };
 use eframe::egui::{self, RichText, Ui};
-use egui_extras::{Column, TableBuilder};
+use egui_extras::Column;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -240,8 +241,7 @@ impl Appliance {
     pub fn batch_status(&self, ui: &mut Ui) {
         if let Some(cancel) = &self.batch_cancel {
             ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Applying batch and refreshing leases…");
+                style::loading(ui, "Applying batch and refreshing leases…");
                 if ui
                     .add_enabled(
                         !cancel.load(Ordering::Acquire),
@@ -327,8 +327,8 @@ impl Appliance {
             }) => {
                 self.password = password;
                 self.cookie = cookie;
-                let msg = crate::opnsense::LoginError::Untrusted(origin.clone(), der.clone())
-                    .to_string();
+                let msg =
+                    crate::opnsense::LoginError::Untrusted(origin.clone(), der.clone()).to_string();
                 self.untrusted = Some((origin, der));
                 self.open_settings = true;
                 msg
@@ -392,7 +392,8 @@ impl Appliance {
                 let mut summary = vec!["Connected to OPNsense".to_owned()];
                 match static_rows {
                     Ok(s) => {
-                        let counts: Vec<_> = s.managed.iter().map(|m| m.len().to_string()).collect();
+                        let counts: Vec<_> =
+                            s.managed.iter().map(|m| m.len().to_string()).collect();
                         summary.push(format!("{} static", counts.join(" / ")));
                         workspace.set_appliance_snapshot(s.managed.clone(), &self.active_address);
                         self.snapshot = Some(s);
@@ -493,7 +494,10 @@ impl Appliance {
                         (report.exists, "Already reserved"),
                     ] {
                         if let Some(row) = conflict {
-                            ui.label(format!("{label}: {} · {} · {}", row.label(), row.ip, row.mac));
+                            ui.colored_label(
+                                style::WARNING,
+                                format!("{label}: {} · {} · {}", row.label(), row.ip, row.mac),
+                            );
                         }
                     }
                     if let Some(ip) = report.free_ip
@@ -521,10 +525,10 @@ impl Appliance {
                         if let Ok(change) = &plan {
                             ui.label(&change.description);
                         } else if let Err(e) = &plan {
-                            ui.label(e);
+                            ui.colored_label(style::DANGER, e);
                         }
                         if ui
-                            .add_enabled(plan.is_ok(), egui::Button::new("Update static entry"))
+                            .add_enabled(plan.is_ok(), style::primary_button("Update static entry"))
                             .clicked()
                         {
                             selected = Some(action);
@@ -532,13 +536,13 @@ impl Appliance {
                     }
                     let valid = draft.lease();
                     if let Err(e) = &valid {
-                        ui.label(e);
+                        ui.colored_label(style::DANGER, e);
                     }
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(
                                 valid.is_ok() && report.target().is_none(),
-                                egui::Button::new("Move to static"),
+                                style::primary_button("Move to static"),
                             )
                             .clicked()
                         {
@@ -589,19 +593,32 @@ impl Appliance {
         }
     }
     pub fn show(&mut self, ui: &mut Ui) {
-        ui.heading(RichText::new("OPNsense").size(30.0));
-        ui.add_space(8.0);
-        card().show(ui, |ui| {
+        style::page_header(
+            ui,
+            "OPNsense",
+            "Appliance session, lease refresh and dynamic leases.",
+        );
+        card(ui, |ui| {
             if let Some(session) = self.session.clone() {
-                ui.strong(&self.active_address);
+                style::section(ui, &self.active_address);
+                ui.label(
+                    RichText::new(format!("Signed in as {}", self.active_user)).color(style::MUTED),
+                );
                 ui.checkbox(&mut self.auto_refresh, "Automatically refresh leases");
-                ui.label(format!("Signed in as {}", self.active_user));
                 if let Some(at) = self.lease_success {
                     let age = at.elapsed().as_secs();
-                    ui.label(format!(
-                        "Last complete lease refresh {age}s ago{}",
-                        if age > 600 { " · stale" } else { "" }
-                    ));
+                    let color = if age > 600 {
+                        style::WARNING
+                    } else {
+                        style::MUTED
+                    };
+                    ui.colored_label(
+                        color,
+                        format!(
+                            "Last complete lease refresh {age}s ago{}",
+                            if age > 600 { " · stale" } else { "" }
+                        ),
+                    );
                 }
                 ui.add_enabled_ui(self.pending.is_none() && self.draft.is_none(), |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -632,8 +649,14 @@ impl Appliance {
                         }
                     })
                 });
-            } else if ui.button("Open connection settings").clicked() {
-                self.open_settings = true;
+            } else {
+                ui.label(RichText::new("Not signed in to an appliance.").color(style::MUTED));
+                if ui
+                    .add(style::primary_button("Open connection settings"))
+                    .clicked()
+                {
+                    self.open_settings = true;
+                }
             }
         });
         if let Some(snapshot) = &self.snapshot {
@@ -680,8 +703,8 @@ impl Appliance {
         if self.dynamic.is_empty() {
             return;
         }
-        ui.add_space(12.0);
-        ui.heading("Dynamic leases");
+        ui.add_space(style::SPACE_MD);
+        style::section(ui, "Dynamic leases");
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.filter, 0, "All interfaces");
             for (i, vlan) in VLANS.iter().enumerate() {
@@ -723,11 +746,7 @@ impl Appliance {
                         &r.end,
                         &r.status,
                         if r.online { "1" } else { "0" },
-                        if vlan.is_some() {
-                            "1"
-                        } else {
-                            "0"
-                        },
+                        if vlan.is_some() { "1" } else { "0" },
                     ])?;
                 }
                 w.flush()?;
@@ -741,8 +760,7 @@ impl Appliance {
             .id_salt("dynamic-columns")
             .show(ui, |ui| {
                 ui.set_min_width(1050.0);
-                TableBuilder::new(ui)
-                    .striped(true)
+                style::table(ui)
                     .column(Column::exact(86.0))
                     .column(Column::initial(100.0))
                     .column(Column::remainder().at_least(140.0).clip(true))
@@ -752,7 +770,7 @@ impl Appliance {
                     .column(Column::initial(50.0))
                     .column(Column::initial(140.0))
                     .column(Column::initial(140.0))
-                    .header(26.0, |mut row| {
+                    .header(style::HEADER_HEIGHT, |mut row| {
                         for label in [
                             "Move",
                             "Interface",
@@ -765,7 +783,7 @@ impl Appliance {
                             "End",
                         ] {
                             row.col(|ui| {
-                                ui.strong(label);
+                                style::header_text(ui, label);
                             });
                         }
                     })

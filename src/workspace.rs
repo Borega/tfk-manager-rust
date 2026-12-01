@@ -1,26 +1,20 @@
 use crate::inventory::{Inventory, Lease, Source, Status, parse};
 use crate::opnsense::VLANS;
+use crate::style::{self, Kind, MUTED, card};
 use eframe::egui::{self, Color32, RichText, Ui};
-use egui_extras::{Column, TableBuilder};
+use egui_extras::Column;
 use std::fs;
 
-pub const MINT: Color32 = Color32::from_rgb(113, 221, 193);
-pub const MUTED: Color32 = Color32::from_rgb(167, 187, 190);
-pub const PANEL: Color32 = Color32::from_rgb(24, 43, 48);
-
-pub fn card() -> egui::Frame {
-    egui::Frame::new()
-        .fill(PANEL)
-        .corner_radius(10)
-        .inner_margin(14)
+fn kind(s: Status) -> Kind {
+    match s {
+        Status::Conflict | Status::Duplicate => Kind::Warning,
+        Status::Added | Status::Incoming => Kind::Success,
+        Status::Missing => Kind::Danger,
+        _ => Kind::Neutral,
+    }
 }
 fn tint(s: Status) -> Color32 {
-    match s {
-        Status::Conflict | Status::Duplicate => Color32::from_rgb(255, 192, 113),
-        Status::Added | Status::Incoming => MINT,
-        Status::Missing => Color32::from_rgb(235, 159, 159),
-        _ => MUTED,
-    }
+    style::kind_color(kind(s))
 }
 /// UTF-8, else Windows-1252: Excel's CSV default on German Windows.
 fn decode_text(bytes: Vec<u8>) -> String {
@@ -161,16 +155,14 @@ impl Workspace {
             .as_ref()
             .map(|s| format!("{}  ·  {} leases", s.label, s.rows.len()))
             .unwrap_or_else(|| "Awaiting CSV".into());
-        card().show(ui, |ui| {
-            ui.set_min_width((ui.available_width() - 2.0).max(0.0));
-            ui.label(
-                RichText::new(if incoming {
+        card(ui, |ui| {
+            style::section(
+                ui,
+                if incoming {
                     "Incoming inventory"
                 } else {
                     "Existing export"
-                })
-                .strong()
-                .size(16.0),
+                },
             );
 
             ui.add(egui::Label::new(RichText::new(caption).color(MUTED)).truncate());
@@ -205,15 +197,19 @@ impl Workspace {
     }
 
     pub fn show(&mut self, ui: &mut Ui, appliance: &mut crate::appliance::Appliance) {
-        ui.horizontal(|ui| {
-            ui.heading(RichText::new("Lease workspace").size(30.0));
+        style::page_header(
+            ui,
+            "Lease workspace",
             if appliance.session().is_none() {
-                ui.label(appliance.connection_status());
-            }
-        });
+                appliance.connection_status()
+            } else {
+                ""
+            },
+        );
         ui.horizontal(|ui| {
             for (i, vlan) in VLANS.iter().enumerate() {
-                if ui.selectable_label(self.network == i, vlan.label).clicked() && self.network != i {
+                if ui.selectable_label(self.network == i, vlan.label).clicked() && self.network != i
+                {
                     self.network = i;
                     self.query.clear();
                     self.filter = None;
@@ -225,7 +221,7 @@ impl Workspace {
                 }
             }
         });
-        ui.add_space(9.0);
+        ui.add_space(style::SPACE_SM);
         ui.columns(2, |cols| {
             self.source(&mut cols[0], true);
             self.source(&mut cols[1], false);
@@ -255,22 +251,26 @@ impl Workspace {
             );
         }
         let mut selected = None;
-        ui.horizontal_wrapped(|ui| {
-            for &(status, count) in &self.books[self.network].summary {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(format!("{count}  {}", status.label()))
-                                .color(tint(status)),
+        let summary = &self.books[self.network].summary;
+        // An empty wrapped row would still reserve a full control height.
+        if !summary.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for &(status, count) in summary {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("{count}  {}", status.label()))
+                                    .color(tint(status)),
+                            )
+                            .selected(self.filter == Some(status)),
                         )
-                        .selected(self.filter == Some(status)),
-                    )
-                    .clicked()
-                {
-                    selected = Some(status);
+                        .clicked()
+                    {
+                        selected = Some(status);
+                    }
                 }
-            }
-        });
+            });
+        }
         if let Some(status) = selected {
             self.filter = if self.filter == Some(status) {
                 None
@@ -280,9 +280,9 @@ impl Workspace {
             self.refresh();
         }
         if !self.error.is_empty() {
-            ui.colored_label(Color32::LIGHT_RED, &self.error);
+            style::error_banner(ui, &self.error);
         }
-        ui.add_space(14.0);
+        ui.add_space(style::SPACE_MD);
         ui.horizontal_wrapped(|ui| {
             let book = &self.books[self.network];
             if ui
@@ -290,13 +290,13 @@ impl Workspace {
                     book.incoming.is_some()
                         && book.existing.is_some()
                         && (count == 0 || self.acknowledged[self.network]),
-                    egui::Button::new("Review batch…"),
+                    style::primary_button("Review batch…"),
                 )
                 .clicked()
             {
                 self.bulk = Some(crate::bulk::Review::new(book, self.network));
             }
-            ui.heading("Lease review");
+            style::section(ui, "Lease review");
             ui.label(RichText::new(format!("{} rows", self.visible.len())).color(MUTED));
         });
         ui.horizontal_wrapped(|ui| {
@@ -375,23 +375,25 @@ impl Workspace {
         }
         ui.add_space(5.0);
         if self.visible.is_empty() {
-            ui.label(if self.books[self.network].entries.is_empty() {
-                "Open or paste a lease CSV to start review."
-            } else {
-                "No leases match these filters."
-            });
+            style::empty_state(
+                ui,
+                if self.books[self.network].entries.is_empty() {
+                    "Open or paste a lease CSV to start review."
+                } else {
+                    "No leases match these filters."
+                },
+            );
         } else {
             let mut flip = false;
-            TableBuilder::new(ui)
-                .striped(true)
+            style::table(ui)
                 .resizable(true)
                 .column(Column::remainder().at_least(100.0).clip(true))
                 .column(Column::initial(130.0))
                 .column(Column::initial(160.0))
                 .column(Column::initial(100.0))
-                .header(30.0, |mut row| {
+                .header(style::HEADER_HEIGHT, |mut row| {
                     row.col(|ui| {
-                        ui.strong("Device");
+                        style::header_text(ui, "Device");
                     });
                     row.col(|ui| {
                         flip = ui
@@ -403,14 +405,14 @@ impl Workspace {
                             .clicked();
                     });
                     row.col(|ui| {
-                        ui.strong("MAC address");
+                        style::header_text(ui, "MAC address");
                     });
                     row.col(|ui| {
-                        ui.strong("Status");
+                        style::header_text(ui, "Status");
                     });
                 })
                 .body(|body| {
-                    body.rows(27.0, self.visible.len(), |mut row| {
+                    body.rows(style::ROW_HEIGHT, self.visible.len(), |mut row| {
                         let index = self.visible[row.index()];
                         let entry = &self.books[self.network].entries[index];
                         row.col(|ui| {
@@ -425,7 +427,7 @@ impl Workspace {
                             ui.monospace(&entry.lease.mac);
                         });
                         row.col(|ui| {
-                            ui.colored_label(tint(entry.status), entry.status.label());
+                            style::status_chip(ui, kind(entry.status), entry.status.label());
                         });
                     })
                 });
@@ -451,9 +453,9 @@ impl Workspace {
                         .desired_width(450.0),
                 );
                 if !paste.error.is_empty() {
-                    ui.colored_label(Color32::LIGHT_RED, &paste.error);
+                    style::error_banner(ui, &paste.error);
                 }
-                if ui.button("Import rows").clicked() {
+                if ui.add(style::primary_button("Import rows")).clicked() {
                     match self.import(paste.incoming, "Pasted CSV".into(), &paste.text) {
                         Ok(()) => return true,
                         Err(e) => paste.error = e,
@@ -477,7 +479,7 @@ impl Workspace {
                         ui.strong(lease.label());
                         ui.monospace(format!("{}   {}", lease.ip, lease.mac));
                     };
-                    ui.colored_label(tint(entry.status), entry.status.label());
+                    style::status_chip(ui, kind(entry.status), entry.status.label());
                     display(ui, &entry.lease);
                     if !entry.existing.is_empty() {
                         ui.separator();

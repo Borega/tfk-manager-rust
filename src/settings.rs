@@ -1,16 +1,23 @@
 use crate::appliance::{Appliance, Reply};
 use crate::backend::{Backend, Proxy};
-use crate::{opnsense::Session, workspace::card};
-use eframe::egui::{self, RichText, Ui};
+use crate::opnsense::Session;
+use crate::style::{self, card, field};
+use eframe::egui::{self, Ui};
 
 impl Appliance {
     pub fn settings(&mut self, ui: &mut Ui, update: &mut crate::update::Update) {
-        ui.heading(RichText::new("Settings").size(30.0));
-        ui.add_space(8.0);
+        let connected = if self.session.is_some() {
+            format!(
+                "Connected to {} as {}",
+                self.active_address, self.active_user
+            )
+        } else {
+            "Connect to an OPNsense appliance or a delegated server.".into()
+        };
+        style::page_header(ui, "Settings", &connected);
         egui::ScrollArea::vertical().show(ui,|ui|{
-            if self.session.is_some(){ui.label(format!("Connected to {} as {}",self.active_address,self.active_user));}
-            card().show(ui,|ui|{
-                ui.heading("Connection");
+            card(ui,|ui|{
+                style::section(ui, "Connection");
                 ui.add_enabled_ui(self.pending.is_none() && self.draft.is_none() && !update.installing(), |ui| {
                     ui.horizontal(|ui| {
                         if ui
@@ -46,41 +53,43 @@ impl Appliance {
                             }
                         }
                     });
-                    egui::Grid::new("opnsense-login")
-                        .spacing([14.0, 10.0])
+                    ui.add_space(style::SPACE_XS);
+                    style::form_grid("opnsense-login")
                         .show(ui, |ui| {
                             ui.label(if self.delegated {
                                 "Server URL"
                             } else {
                                 "Appliance URL"
                             });
-                            ui.add(
+                            field(
+                                ui,
                                 egui::TextEdit::singleline(&mut self.address)
-                                    .desired_width(350.0).hint_text(if self.delegated {"https://server:port"} else {"https://firewall (port 81 unless given)"}),
+                                    .hint_text(if self.delegated {"https://server:port"} else {"https://firewall (port 81 unless given)"}),
                             );
                             ui.end_row();
                             ui.label("Username");
-                            ui.add(egui::TextEdit::singleline(&mut self.user).desired_width(350.0));
+                            field(ui, egui::TextEdit::singleline(&mut self.user));
                             ui.end_row();
                             ui.label("Password");
-                            ui.add(egui::TextEdit::singleline(&mut self.password).password(true).desired_width(350.0));
+                            field(ui, egui::TextEdit::singleline(&mut self.password).password(true));
                             ui.end_row();
                             if self.delegated {
                                 ui.label("Proxy shared secret");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.proxy_secret)
-                                        .password(true).desired_width(350.0),
+                                field(
+                                    ui,
+                                    egui::TextEdit::singleline(&mut self.proxy_secret).password(true),
                                 );
                                 ui.end_row();
                                 ui.label("Proxy request audience");
-                                ui.add(
+                                field(
+                                    ui,
                                     egui::TextEdit::singleline(&mut self.proxy_audience)
-                                        .hint_text(crate::backend::DEFAULT_AUDIENCE).desired_width(350.0),
+                                        .hint_text(crate::backend::DEFAULT_AUDIENCE),
                                 );
                                 ui.end_row();
                                 return;
                             }
-                            ui.label("Session cookie (optional)");ui.add(egui::TextEdit::singleline(&mut self.cookie).password(true).desired_width(350.0));ui.end_row();                            ui.label("Certificate trust");
+                            ui.label("Session cookie (optional)");field(ui, egui::TextEdit::singleline(&mut self.cookie).password(true));ui.end_row();                            ui.label("Certificate trust");
                             ui.horizontal(|ui| {
                                 let title = self
                                     .certificate
@@ -102,7 +111,7 @@ impl Appliance {
                                     self.certificate = None;
                                 }
                                 if let Some(pin) = crate::opnsense::normalize_origin(&self.address).ok().and_then(|url| crate::profile::pin_file(&url)).filter(|p| p.exists())
-                                    && ui.small_button("Forget trusted certificate").clicked()
+                                    && ui.add(style::danger_button("Forget trusted certificate")).clicked()
                                 {
                                     self.message = std::fs::remove_file(pin).map_or_else(|e| format!("Could not forget certificate: {e}"), |()| "Trusted certificate forgotten.".into());
                                 }
@@ -118,7 +127,8 @@ impl Appliance {
                             ui.colored_label(ui.visuals().warn_fg_color, "The appliance certificate changed. Only trust it if you renewed the certificate.");
                         }
                         ui.label(format!("{} certificate, SHA-256 fingerprint {}", if changed { "New" } else { "Untrusted" }, crate::pin::fingerprint(der)));
-                        if ui.button(if changed { "Replace trusted certificate" } else { "Trust this appliance" }).on_hover_text("Compare the fingerprint with the appliance before trusting it").clicked() {
+                        let trust = if changed { style::danger_button("Replace trusted certificate") } else { style::primary_button("Trust this appliance") };
+                        if ui.add(trust).on_hover_text("Compare the fingerprint with the appliance before trusting it").clicked() {
                             let saved = crate::profile::pin_file(origin).ok_or_else(|| "No application data directory".to_owned()).and_then(|path| {
                                 std::fs::create_dir_all(path.parent().unwrap()).and_then(|()| std::fs::write(&path, der)).map_err(|e| format!("Could not save certificate: {e}"))
                             });
@@ -133,7 +143,7 @@ impl Appliance {
                             !self.address.trim().is_empty()
                                 && ((!self.user.trim().is_empty() && !self.password.is_empty()) || (!self.delegated && !self.cookie.is_empty()))
                                 && (!self.delegated || !self.proxy_secret.is_empty()),
-                            egui::Button::new("Sign in"),
+                            style::primary_button("Sign in"),
                         )
                         .clicked()
                     {
@@ -167,15 +177,19 @@ impl Appliance {
                 });
 
             });
-            if !self.message.is_empty(){ui.label(&self.message);}
-            ui.add_space(12.0);
+            if !self.message.is_empty(){ui.label(&self.message); ui.add_space(style::SPACE_SM);}
+            card(ui, |ui| {
+            style::section(ui, "Lease refresh");
             ui.checkbox(&mut self.auto_refresh,"Automatically refresh leases");
             if let Some(Backend::Direct(session)) = &self.session {
                 ui.collapsing("OPNsense API account", |ui| {
-                    for (i,label) in ["API username", "API key", "API secret"].iter().enumerate() {
-                        ui.label(*label);
-                        ui.add(egui::TextEdit::singleline(&mut self.api_account[i]).password(i > 0).desired_width(350.0));
-                    }
+                    style::form_grid("api-account").show(ui, |ui| {
+                        for (i,label) in ["API username", "API key", "API secret"].iter().enumerate() {
+                            ui.label(*label);
+                            field(ui, egui::TextEdit::singleline(&mut self.api_account[i]).password(i > 0));
+                            ui.end_row();
+                        }
+                    });
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Load saved account").clicked() {
                             match session.api_account() {
@@ -191,8 +205,9 @@ impl Appliance {
                     });
                 });
             }
-            self.range_ui(ui);
-            update.show(ui, self.pending.is_none() && self.draft.is_none());
+            });
+            card(ui, |ui| self.range_ui(ui));
+            card(ui, |ui| update.show(ui, self.pending.is_none() && self.draft.is_none()));
         });
     }
 }

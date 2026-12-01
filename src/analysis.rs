@@ -128,7 +128,7 @@ pub fn show(
     active.sort_by_key(|(_, d)| Reverse(d.risk() * 10 + d.activity.block * 3 + d.activity.pass));
     let mut unknown: Vec<_> = unknown.iter().collect();
     unknown.sort_by_key(|(_, a)| Reverse(a.block + a.pass));
-    ui.heading("Network analysis");
+    crate::style::section(ui, "Network analysis");
     if let Some((ip, a)) = unknown.first()
         && a.block >= 5
     {
