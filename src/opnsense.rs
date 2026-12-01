@@ -747,6 +747,13 @@ impl Session {
         }
         Ok(data)
     }
+    pub fn system_log(&self, log: &str, body: &Value) -> Result<Value, String> {
+        if !crate::syslog::valid_log(log) {
+            return Err("Invalid log name.".into());
+        }
+        let path = format!("/api/diagnostics/log/core/{log}");
+        self.read_json(reqwest::Method::POST, &path, Some(body))
+    }
 }
 
 #[cfg(test)]
