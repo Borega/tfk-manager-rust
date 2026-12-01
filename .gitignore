@@ -1,3 +1,4 @@
 /target/
 /build-local.log
 /.hippo/
+/.claude/

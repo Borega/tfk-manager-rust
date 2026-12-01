@@ -125,7 +125,7 @@ impl SystemLog {
         let session = match session {
             Some(Backend::Direct(s)) => s,
             Some(_) => {
-                ui.label(crate::services::DIRECT_ONLY);
+                ui.label("System logs require a direct OPNsense connection.");
                 return;
             }
             None => {
