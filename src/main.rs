@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod analysis;
+mod analytics;
 mod appliance;
 mod backend;
 mod bulk;
@@ -10,6 +11,7 @@ mod inventory;
 mod opnsense;
 mod pin;
 mod profile;
+mod settings;
 mod update;
 mod workspace;
 use egui::{Color32, RichText};

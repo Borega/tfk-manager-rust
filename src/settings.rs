@@ -1,0 +1,179 @@
+use crate::appliance::{Appliance, Reply};
+use crate::backend::{Backend, Proxy};
+use crate::{opnsense::Session, workspace::card};
+use eframe::egui::{self, RichText, Ui};
+
+impl Appliance {
+    pub fn settings(&mut self, ui: &mut Ui, update: &mut crate::update::Update) {
+        ui.heading(RichText::new("Settings").size(30.0));
+        ui.add_space(8.0);
+        egui::ScrollArea::vertical().show(ui,|ui|{
+            if self.session.is_some(){ui.label(format!("Connected to {} as {}",self.active_address,self.active_user));}
+            card().show(ui,|ui|{
+                ui.heading("Connection");
+                ui.add_enabled_ui(self.pending.is_none() && self.draft.is_none() && !update.installing(), |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(!self.delegated, "Direct appliance")
+                            .clicked()
+                            && self.delegated
+                        {
+                            self.delegated = false;
+                            self.password.clear();
+                            self.proxy_secret.clear();self.cookie.clear();
+                            let saved = crate::profile::Saved::load();
+                            self.address = saved
+                                .as_ref()
+                                .map(|s| s.address.clone())
+                                .unwrap_or_default();
+                            self.certificate = saved.as_ref().and_then(|s| s.certificate.clone());
+                            self.user = saved.map(|s| s.username).unwrap_or_default();
+                        }
+                        if ui
+                            .selectable_label(self.delegated, "Delegated server")
+                            .clicked()
+                            && !self.delegated
+                        {
+                            self.delegated = true;self.cookie.clear();self.certificate=None;
+                            self.password.clear();
+                            self.address.clear();
+                            self.user.clear();
+                            if let Some((url, user)) = crate::profile::server() {
+                                self.address = url;
+                                self.user = user;
+                            }
+                        }
+                    });
+                    egui::Grid::new("opnsense-login")
+                        .spacing([14.0, 10.0])
+                        .show(ui, |ui| {
+                            ui.label(if self.delegated {
+                                "Server URL"
+                            } else {
+                                "Appliance URL"
+                            });
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.address)
+                                    .desired_width(350.0).hint_text(if self.delegated {"https://server:port"} else {"https://firewall (port 81 unless given)"}),
+                            );
+                            ui.end_row();
+                            ui.label("Username");
+                            ui.add(egui::TextEdit::singleline(&mut self.user).desired_width(350.0));
+                            ui.end_row();
+                            ui.label("Password");
+                            ui.add(egui::TextEdit::singleline(&mut self.password).password(true).desired_width(350.0));
+                            ui.end_row();
+                            if self.delegated {
+                                ui.label("Proxy shared secret");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.proxy_secret)
+                                        .password(true).desired_width(350.0),
+                                );
+                                ui.end_row();
+                                return;
+                            }
+                            ui.label("Session cookie (optional)");ui.add(egui::TextEdit::singleline(&mut self.cookie).password(true).desired_width(350.0));ui.end_row();                            ui.label("Certificate trust");
+                            ui.horizontal(|ui| {
+                                let title = self
+                                    .certificate
+                                    .as_ref()
+                                    .and_then(|p| p.file_name())
+                                    .map(|s| s.to_string_lossy().to_string())
+                                    .unwrap_or("System trust".into());
+                                if ui
+                                    .button(title)
+                                    .on_hover_text("Select a trusted PEM CA, or the exact appliance certificate in DER form")
+                                    .clicked()
+                                    && let Some(p) = rfd::FileDialog::new()
+                                        .add_filter("Certificate", &["pem", "crt", "cer", "der"])
+                                        .pick_file()
+                                {
+                                    self.certificate = Some(p);
+                                }
+                                if self.certificate.is_some() && ui.button("Reset").clicked() {
+                                    self.certificate = None;
+                                }
+                            });
+                            ui.end_row();
+                        });
+                    ui.checkbox(&mut self.remember,"Remember this connection in the OS credential store");
+                    let mut trusted = false;
+                    if let Some((origin, der)) = &self.untrusted {
+                        ui.label(format!("Untrusted certificate, SHA-256 fingerprint {}", crate::pin::fingerprint(der)));
+                        if ui.button("Trust this appliance").on_hover_text("Compare the fingerprint with the appliance before trusting it").clicked() {
+                            let saved = crate::profile::pin_file(origin).ok_or_else(|| "No application data directory".to_owned()).and_then(|path| {
+                                std::fs::create_dir_all(path.parent().unwrap()).and_then(|()| std::fs::write(&path, der)).map_err(|e| format!("Could not save certificate: {e}"))
+                            });
+                            match saved {
+                                Ok(()) => trusted = true,
+                                Err(e) => self.message = e,
+                            }
+                        }
+                    }
+                    if trusted || ui
+                        .add_enabled(
+                            !self.address.trim().is_empty()
+                                && ((!self.user.trim().is_empty() && !self.password.is_empty()) || (!self.delegated && !self.cookie.is_empty()))
+                                && (!self.delegated || !self.proxy_secret.is_empty()),
+                            egui::Button::new("Sign in"),
+                        )
+                        .clicked()
+                    {
+                        // Show the port the sign-in will use; an explicit :443 stays as typed.
+                        if !self.delegated && let Ok(url) = crate::opnsense::normalize_origin(&self.address) && url.port().is_some() {
+                            self.address = url.origin().ascii_serialization();
+                        }
+                        self.untrusted = None;
+                        let address = self.address.clone();
+                        let user = self.user.clone();
+                        let password = std::mem::take(&mut self.password);
+                        let ca = self.certificate.clone();
+                        let delegated=self.delegated;let remember=self.remember && !password.is_empty();let cookie=std::mem::take(&mut self.cookie);
+                        let secret = std::mem::take(&mut self.proxy_secret);
+                        self.run(ui.ctx().clone(), "Signing in…", move || {
+                            if delegated {
+                                let mut proxy = Proxy::login(&address, &user, &password, secret)?;
+                                if remember { proxy.remember(&user)?; }
+                                return Ok(Self::connected(Backend::Delegated(proxy)));
+                            }
+                            let session = match Session::authenticate(&address,&user,&password,ca.as_deref(),&cookie) {
+                                Ok(session) => session,
+                                Err(crate::opnsense::LoginError::Untrusted(origin, der)) => return Ok(Reply::Untrusted { origin, der, password, cookie }),
+                                Err(e) => return Err(e.to_string()),
+                            };
+                            if remember { crate::profile::Saved::remember(&address,&user,&password,ca)?; crate::profile::write("server.json", &serde_json::Value::Null)?; }
+                            Ok(Self::connected(Backend::Direct(session)))
+                        });
+                    }
+                });
+
+            });
+            if !self.message.is_empty(){ui.label(&self.message);}
+            ui.add_space(12.0);
+            ui.checkbox(&mut self.auto_refresh,"Automatically refresh leases");
+            if let Some(Backend::Direct(session)) = &self.session {
+                ui.collapsing("OPNsense API account", |ui| {
+                    for (i,label) in ["API username", "API key", "API secret"].iter().enumerate() {
+                        ui.label(*label);
+                        ui.add(egui::TextEdit::singleline(&mut self.api_account[i]).password(i > 0).desired_width(350.0));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Load saved account").clicked() {
+                            match session.api_account() {
+                                Ok(Some(data)) => self.api_account = data,
+                                Ok(None) => self.message = "No saved API account.".into(),
+                                Err(error) => self.message = error,
+                            }
+                        }
+                        if ui.add_enabled(!self.api_account[1].is_empty() && !self.api_account[2].is_empty(), egui::Button::new("Save API account")).clicked() {
+                            let [ref user,ref key,ref secret] = self.api_account;
+                            self.message = session.save_api_account(user,key,secret).err().unwrap_or_else(|| "API account saved.".into());
+                        }
+                    });
+                });
+            }
+            self.range_ui(ui);
+            update.show(ui, self.pending.is_none() && self.draft.is_none());
+        });
+    }
+}

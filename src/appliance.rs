@@ -15,7 +15,7 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 
-enum Reply {
+pub(crate) enum Reply {
     Connected(
         Backend,
         Result<Snapshot, String>,
@@ -45,44 +45,44 @@ enum Reply {
 
 #[derive(Default)]
 pub struct Appliance {
-    active_address: String,
-    active_user: String,
+    pub(crate) active_address: String,
+    pub(crate) active_user: String,
     pub open_settings: bool,
     pub session_changed: bool,
-    address: String,
-    user: String,
-    password: String,
-    cookie: String,
-    remember: bool,
-    range: (String, String, u64),
-    used: u64,
-    capacity: u64,
-    history: Option<Vec<(String, String)>>,
-    delegated: bool,
-    proxy_secret: String,
-    api_account: [String; 3],
+    pub(crate) address: String,
+    pub(crate) user: String,
+    pub(crate) password: String,
+    pub(crate) cookie: String,
+    pub(crate) remember: bool,
+    pub(crate) range: (String, String, u64),
+    pub(crate) used: u64,
+    pub(crate) capacity: u64,
+    pub(crate) history: Option<Vec<(String, String)>>,
+    pub(crate) delegated: bool,
+    pub(crate) proxy_secret: String,
+    pub(crate) api_account: [String; 3],
     lease_failures: u32,
     lease_delay: std::time::Duration,
     lease_success: Option<std::time::Instant>,
-    certificate: Option<PathBuf>,
-    untrusted: Option<(reqwest::Url, Vec<u8>)>,
-    session: Option<Backend>,
-    pending: Option<Receiver<Result<Reply, String>>>,
-    message: String,
-    dynamic: Vec<Dynamic>,
+    pub(crate) certificate: Option<PathBuf>,
+    pub(crate) untrusted: Option<(reqwest::Url, Vec<u8>)>,
+    pub(crate) session: Option<Backend>,
+    pub(crate) pending: Option<Receiver<Result<Reply, String>>>,
+    pub(crate) message: String,
+    pub(crate) dynamic: Vec<Dynamic>,
     filter: usize,
-    draft: Option<Draft>,
-    snapshot: Option<Snapshot>,
+    pub(crate) draft: Option<Draft>,
+    pub(crate) snapshot: Option<Snapshot>,
     activity: Vec<String>,
     batch_cancel: Option<Arc<AtomicBool>>,
     batch_log: String,
     progress: Option<Receiver<String>>,
-    analytics: Option<Box<crate::backend::ServerAnalysis>>,
-    window: usize,
-    dashboard_due: Option<std::time::Instant>,
+    pub(crate) analytics: Option<Box<crate::backend::ServerAnalysis>>,
+    pub(crate) window: usize,
+    pub(crate) dashboard_due: Option<std::time::Instant>,
     dashboard_failures: u32,
     last_update: Option<std::time::Instant>,
-    auto_refresh: bool,
+    pub(crate) auto_refresh: bool,
 }
 impl Appliance {
     fn schedule_leases(&mut self, success: bool) {
@@ -99,98 +99,6 @@ impl Appliance {
         };
         let jitter = u64::from(uuid::Uuid::new_v4().as_bytes()[0]) * 300 / 255;
         self.lease_delay = Duration::from_millis(seconds * (850 + jitter));
-    }
-    fn update_range(&mut self) {
-        use std::{collections::HashSet, net::Ipv4Addr};
-        self.capacity = 0;
-        let (Ok(start), Ok(end)) = (
-            self.range.0.trim().parse::<Ipv4Addr>(),
-            self.range.1.trim().parse::<Ipv4Addr>(),
-        ) else {
-            return;
-        };
-        let Some(s) = &self.snapshot else {
-            return;
-        };
-        if end < start {
-            return;
-        }
-        self.capacity = u64::from(u32::from(end)) - u64::from(u32::from(start)) + 1;
-        self.used = s.managed[0]
-            .iter()
-            .map(|l| l.ip)
-            .chain(
-                self.dynamic
-                    .iter()
-                    .filter(|l| l.iface == NETWORKS[0])
-                    .filter_map(|l| l.ip.parse().ok()),
-            )
-            .filter(|ip| (start..=end).contains(ip))
-            .collect::<HashSet<_>>()
-            .len() as u64;
-        if self.used > self.range.2 {
-            self.range.2 = self.used;
-            if let Err(e) = self.save_range() {
-                self.message = e;
-            }
-        }
-    }
-    fn save_range(&self) -> Result<(), String> {
-        crate::profile::write(
-            "range.json",
-            &serde_json::json!({"greenIpRangeStart":self.range.0,"greenIpRangeEnd":self.range.1,"greenIpRangePeakUsed":self.range.2}),
-        )
-    }
-    pub fn range_ui(&mut self, ui: &mut Ui) {
-        ui.heading("Grünes Netz address usage");
-        if self.capacity > 0 {
-            ui.label(format!(
-                "{} / {} addresses in use · peak {}",
-                self.used, self.capacity, self.range.2
-            ));
-        }
-        ui.collapsing("Address range", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("From");
-                ui.text_edit_singleline(&mut self.range.0);
-                ui.label("To");
-                ui.text_edit_singleline(&mut self.range.1);
-                if ui.button("Save range").clicked() {
-                    self.range.2 = 0;
-                    self.update_range();
-                    self.message = if self.capacity == 0 {
-                        "Check the IPv4 range and load leases.".into()
-                    } else {
-                        self.save_range().err().unwrap_or_default()
-                    };
-                }
-            });
-        });
-    }
-    pub fn history_ui(&mut self, ui: &mut Ui) {
-        ui.heading("Run history");
-        if ui.button("Reload history").clicked() {
-            self.history = None;
-        }
-        let rows = self.history.get_or_insert_with(crate::profile::history);
-        if rows.is_empty() {
-            ui.label("No recorded runs.");
-        }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (i, (date, text)) in rows.iter().enumerate() {
-                egui::CollapsingHeader::new(date).id_salt(i).show(ui, |ui| {
-                    if ui.button("Export run log…").clicked()
-                        && let Some(path) = rfd::FileDialog::new()
-                            .set_file_name("run-log.txt")
-                            .save_file()
-                        && let Err(error) = std::fs::write(path, format!("{date}\n{text}\n"))
-                    {
-                        self.message = format!("Could not export log: {error}");
-                    }
-                    ui.label(text);
-                });
-            }
-        });
     }
     pub fn connection_status(&self) -> &str {
         &self.message
@@ -221,153 +129,10 @@ impl Appliance {
             ctx.request_repaint_after(interval - elapsed);
         }
     }
-    pub fn analytics_ui(&mut self, ui: &mut Ui, firewall: &crate::firewall::Firewall) {
-        crate::analysis::show(ui, self.snapshot.as_ref(), &self.dynamic, firewall);
-        self.range_ui(ui);
-        let Some(Backend::Delegated(p)) = self.session.clone() else {
-            return;
-        };
-        ui.separator();
-        ui.heading("Server analysis");
-        let mut now = false;
-        ui.horizontal(|ui| {
-            for (i, label) in ["1 hour", "6 hours", "24 hours", "7 days", "30 days"]
-                .iter()
-                .enumerate()
-            {
-                if ui.selectable_value(&mut self.window, i, *label).changed() {
-                    self.analytics = None;
-                    self.dashboard_due = None;
-                }
-            }
-            now = ui
-                .add_enabled(
-                    self.pending.is_none(),
-                    egui::Button::new("Refresh dashboard"),
-                )
-                .clicked();
-        });
-        if self.pending.is_none()
-            && (now
-                || self
-                    .dashboard_due
-                    .is_none_or(|t| t <= std::time::Instant::now()))
-        {
-            let hours = [1, 6, 24, 168, 720][self.window];
-            self.run(ui.ctx().clone(), "Loading server analysis…", move || {
-                Ok(match p.analysis(hours) {
-                    Ok(result) => Reply::Analysis(Box::new(result)),
-                    Err(e) => Reply::AnalysisFallback(e),
-                })
-            });
-        }
-        if let Some(t) = self.dashboard_due
-            && t > std::time::Instant::now()
-        {
-            ui.ctx()
-                .request_repaint_after(t.saturating_duration_since(std::time::Instant::now()));
-        }
-        ui.label(&self.message);
-        if let Some(analysis) = &self.analytics {
-            let dashboard = &analysis.dashboard;
-            let health = &analysis.health;
-            for (heading, data, fields) in [
-                (
-                    "Server trend buckets",
-                    &analysis.trends,
-                    ["bucketStart", "sourceType", "bucketGrain", "eventCount"],
-                ),
-                (
-                    "Recent server events",
-                    &analysis.events,
-                    [
-                        "occurredAt",
-                        "sourceType",
-                        "sourceEntityId",
-                        "confidenceState",
-                    ],
-                ),
-            ] {
-                ui.collapsing(heading, |ui| {
-                    if let Some(items) = data["items"].as_array() {
-                        if items.is_empty() {
-                            ui.label("No records in this time window.");
-                        }
-                        egui::ScrollArea::vertical()
-                            .id_salt(heading)
-                            .max_height(180.0)
-                            .show(ui, |ui| {
-                                for item in items {
-                                    let cells = fields.map(|field| match &item[field] {
-                                        serde_json::Value::String(value) => value.clone(),
-                                        other => other.to_string(),
-                                    });
-                                    ui.label(cells.join(" · "));
-                                }
-                            });
-                    }
-                });
-            }
-            let w = &dashboard["window"];
-            ui.label(format!(
-                "{} events · {} — {}",
-                w["eventCount"],
-                w["startAt"].as_str().unwrap_or(""),
-                w["endAt"].as_str().unwrap_or("")
-            ));
-            if let Some(sources) = health["data"]["sources"].as_array() {
-                ui.horizontal_wrapped(|ui| {
-                    for s in sources {
-                        ui.label(format!(
-                            "{} · {}",
-                            s["sourceKey"].as_str().unwrap_or(""),
-                            s["state"].as_str().unwrap_or("")
-                        ));
-                    }
-                });
-            }
-            if let Some(figures) = dashboard["dashboards"].as_object() {
-                for figure in figures.values() {
-                    ui.collapsing(
-                        figure["layout"]["title"].as_str().unwrap_or("Series"),
-                        |ui| {
-                            if let Some(traces) = figure["data"].as_array() {
-                                for t in traces {
-                                    if let (Some(x), Some(y)) =
-                                        (t["x"].as_array(), t["y"].as_array())
-                                    {
-                                        let max =
-                                            y.iter().filter_map(|v| v.as_f64()).fold(1.0, f64::max);
-                                        egui::ScrollArea::vertical()
-                                            .id_salt(figure["layout"]["title"].as_str())
-                                            .max_height(150.0)
-                                            .show(ui, |ui| {
-                                                for (label, v) in x.iter().zip(y) {
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(label.as_str().unwrap_or(""));
-                                                        ui.add(
-                                                            egui::ProgressBar::new(
-                                                                (v.as_f64().unwrap_or(0.0) / max)
-                                                                    as f32,
-                                                            )
-                                                            .text(v.to_string()),
-                                                        );
-                                                    });
-                                                }
-                                            });
-                                    }
-                                }
-                            }
-                        },
-                    );
-                }
-            }
-        }
-    }
     pub fn session(&self) -> Option<&Backend> {
         self.session.as_ref()
     }
-    fn connected(session: Backend) -> Reply {
+    pub(crate) fn connected(session: Backend) -> Reply {
         let leases = session.reservation_snapshot();
         let dynamic = session.dynamic_leases();
         let api_status = if let Backend::Direct(s) = &session {
@@ -492,7 +257,7 @@ impl Appliance {
             });
         }
     }
-    fn run(
+    pub(crate) fn run(
         &mut self,
         ctx: egui::Context,
         label: &str,
@@ -808,178 +573,6 @@ impl Appliance {
                 ))
             });
         }
-    }
-    pub fn settings(&mut self, ui: &mut Ui, update: &mut crate::update::Update) {
-        ui.heading(RichText::new("Settings").size(30.0));
-        ui.add_space(8.0);
-        egui::ScrollArea::vertical().show(ui,|ui|{
-            if self.session.is_some(){ui.label(format!("Connected to {} as {}",self.active_address,self.active_user));}
-            card().show(ui,|ui|{
-                ui.heading("Connection");
-                ui.add_enabled_ui(self.pending.is_none() && self.draft.is_none() && !update.installing(), |ui| {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .selectable_label(!self.delegated, "Direct appliance")
-                            .clicked()
-                            && self.delegated
-                        {
-                            self.delegated = false;
-                            self.password.clear();
-                            self.proxy_secret.clear();self.cookie.clear();
-                            let saved = crate::profile::Saved::load();
-                            self.address = saved
-                                .as_ref()
-                                .map(|s| s.address.clone())
-                                .unwrap_or_default();
-                            self.certificate = saved.as_ref().and_then(|s| s.certificate.clone());
-                            self.user = saved.map(|s| s.username).unwrap_or_default();
-                        }
-                        if ui
-                            .selectable_label(self.delegated, "Delegated server")
-                            .clicked()
-                            && !self.delegated
-                        {
-                            self.delegated = true;self.cookie.clear();self.certificate=None;
-                            self.password.clear();
-                            self.address.clear();
-                            self.user.clear();
-                            if let Some((url, user)) = crate::profile::server() {
-                                self.address = url;
-                                self.user = user;
-                            }
-                        }
-                    });
-                    egui::Grid::new("opnsense-login")
-                        .spacing([14.0, 10.0])
-                        .show(ui, |ui| {
-                            ui.label(if self.delegated {
-                                "Server URL"
-                            } else {
-                                "Appliance URL"
-                            });
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.address)
-                                    .desired_width(350.0).hint_text(if self.delegated {"https://server:port"} else {"https://firewall (port 81 unless given)"}),
-                            );
-                            ui.end_row();
-                            ui.label("Username");
-                            ui.add(egui::TextEdit::singleline(&mut self.user).desired_width(350.0));
-                            ui.end_row();
-                            ui.label("Password");
-                            ui.add(egui::TextEdit::singleline(&mut self.password).password(true).desired_width(350.0));
-                            ui.end_row();
-                            if self.delegated {
-                                ui.label("Proxy shared secret");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.proxy_secret)
-                                        .password(true).desired_width(350.0),
-                                );
-                                ui.end_row();
-                                return;
-                            }
-                            ui.label("Session cookie (optional)");ui.add(egui::TextEdit::singleline(&mut self.cookie).password(true).desired_width(350.0));ui.end_row();                            ui.label("Certificate trust");
-                            ui.horizontal(|ui| {
-                                let title = self
-                                    .certificate
-                                    .as_ref()
-                                    .and_then(|p| p.file_name())
-                                    .map(|s| s.to_string_lossy().to_string())
-                                    .unwrap_or("System trust".into());
-                                if ui
-                                    .button(title)
-                                    .on_hover_text("Select a trusted PEM CA, or the exact appliance certificate in DER form")
-                                    .clicked()
-                                    && let Some(p) = rfd::FileDialog::new()
-                                        .add_filter("Certificate", &["pem", "crt", "cer", "der"])
-                                        .pick_file()
-                                {
-                                    self.certificate = Some(p);
-                                }
-                                if self.certificate.is_some() && ui.button("Reset").clicked() {
-                                    self.certificate = None;
-                                }
-                            });
-                            ui.end_row();
-                        });
-                    ui.checkbox(&mut self.remember,"Remember this connection in the OS credential store");
-                    let mut trusted = false;
-                    if let Some((origin, der)) = &self.untrusted {
-                        ui.label(format!("Untrusted certificate, SHA-256 fingerprint {}", crate::pin::fingerprint(der)));
-                        if ui.button("Trust this appliance").on_hover_text("Compare the fingerprint with the appliance before trusting it").clicked() {
-                            let saved = crate::profile::pin_file(origin).ok_or_else(|| "No application data directory".to_owned()).and_then(|path| {
-                                std::fs::create_dir_all(path.parent().unwrap()).and_then(|()| std::fs::write(&path, der)).map_err(|e| format!("Could not save certificate: {e}"))
-                            });
-                            match saved {
-                                Ok(()) => trusted = true,
-                                Err(e) => self.message = e,
-                            }
-                        }
-                    }
-                    if trusted || ui
-                        .add_enabled(
-                            !self.address.trim().is_empty()
-                                && ((!self.user.trim().is_empty() && !self.password.is_empty()) || (!self.delegated && !self.cookie.is_empty()))
-                                && (!self.delegated || !self.proxy_secret.is_empty()),
-                            egui::Button::new("Sign in"),
-                        )
-                        .clicked()
-                    {
-                        // Show the port the sign-in will use; an explicit :443 stays as typed.
-                        if !self.delegated && let Ok(url) = crate::opnsense::normalize_origin(&self.address) && url.port().is_some() {
-                            self.address = url.origin().ascii_serialization();
-                        }
-                        self.untrusted = None;
-                        let address = self.address.clone();
-                        let user = self.user.clone();
-                        let password = std::mem::take(&mut self.password);
-                        let ca = self.certificate.clone();
-                        let delegated=self.delegated;let remember=self.remember && !password.is_empty();let cookie=std::mem::take(&mut self.cookie);
-                        let secret = std::mem::take(&mut self.proxy_secret);
-                        self.run(ui.ctx().clone(), "Signing in…", move || {
-                            if delegated {
-                                let mut proxy = Proxy::login(&address, &user, &password, secret)?;
-                                if remember { proxy.remember(&user)?; }
-                                return Ok(Self::connected(Backend::Delegated(proxy)));
-                            }
-                            let session = match Session::authenticate(&address,&user,&password,ca.as_deref(),&cookie) {
-                                Ok(session) => session,
-                                Err(crate::opnsense::LoginError::Untrusted(origin, der)) => return Ok(Reply::Untrusted { origin, der, password, cookie }),
-                                Err(e) => return Err(e.to_string()),
-                            };
-                            if remember { crate::profile::Saved::remember(&address,&user,&password,ca)?; crate::profile::write("server.json", &serde_json::Value::Null)?; }
-                            Ok(Self::connected(Backend::Direct(session)))
-                        });
-                    }
-                });
-
-            });
-            if !self.message.is_empty(){ui.label(&self.message);}
-            ui.add_space(12.0);
-            ui.checkbox(&mut self.auto_refresh,"Automatically refresh leases");
-            if let Some(Backend::Direct(session)) = &self.session {
-                ui.collapsing("OPNsense API account", |ui| {
-                    for (i,label) in ["API username", "API key", "API secret"].iter().enumerate() {
-                        ui.label(*label);
-                        ui.add(egui::TextEdit::singleline(&mut self.api_account[i]).password(i > 0).desired_width(350.0));
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Load saved account").clicked() {
-                            match session.api_account() {
-                                Ok(Some(data)) => self.api_account = data,
-                                Ok(None) => self.message = "No saved API account.".into(),
-                                Err(error) => self.message = error,
-                            }
-                        }
-                        if ui.add_enabled(!self.api_account[1].is_empty() && !self.api_account[2].is_empty(), egui::Button::new("Save API account")).clicked() {
-                            let [ref user,ref key,ref secret] = self.api_account;
-                            self.message = session.save_api_account(user,key,secret).err().unwrap_or_else(|| "API account saved.".into());
-                        }
-                    });
-                });
-            }
-            self.range_ui(ui);
-            update.show(ui, self.pending.is_none() && self.draft.is_none());
-        });
     }
     pub fn show(&mut self, ui: &mut Ui) {
         ui.heading(RichText::new("OPNsense").size(30.0));
