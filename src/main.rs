@@ -11,7 +11,9 @@ mod inventory;
 mod opnsense;
 mod pin;
 mod profile;
+mod services;
 mod settings;
+mod syslog;
 mod update;
 mod workspace;
 use egui::{Color32, RichText};
@@ -25,6 +27,8 @@ enum Page {
     Appliance,
     Leases,
     Firewall,
+    Services,
+    SystemLog,
     Activity,
     History,
     Settings,
@@ -35,6 +39,8 @@ struct Desktop {
     appliance: appliance::Appliance,
     workspace: Workspace,
     firewall: firewall::Firewall,
+    services: services::Services,
+    syslog: syslog::SystemLog,
     startup: bool,
     update: update::Update,
 }
@@ -46,6 +52,8 @@ impl Default for Desktop {
             appliance: Default::default(),
             workspace: Workspace::default(),
             firewall: Default::default(),
+            services: Default::default(),
+            syslog: Default::default(),
             startup: true,
             update: Default::default(),
         }
@@ -107,6 +115,8 @@ impl eframe::App for Desktop {
                     (Page::Leases, "Lease management"),
                     (Page::Appliance, "OPNsense"),
                     (Page::Firewall, "Firewall log"),
+                    (Page::Services, "Services"),
+                    (Page::SystemLog, "System log"),
                     (Page::Activity, "Network activity"),
                     (Page::History, "Run history"),
                     (Page::Settings, "Settings"),
@@ -151,6 +161,8 @@ impl eframe::App for Desktop {
                 Page::Leases => self.workspace.show(ui, &mut self.appliance),
                 Page::Appliance => self.appliance.show(ui),
                 Page::Firewall => self.firewall.show(ui, self.appliance.session(), false),
+                Page::Services => self.services.show(ui, self.appliance.session()),
+                Page::SystemLog => self.syslog.show(ui, self.appliance.session()),
                 Page::Activity => {
                     egui::ScrollArea::vertical()
                         .show(ui, |ui| {

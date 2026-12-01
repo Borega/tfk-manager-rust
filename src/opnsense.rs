@@ -698,6 +698,74 @@ pub(crate) fn parse_dynamic(payload: &Value) -> Result<Vec<Dynamic>, String> {
     Ok(result)
 }
 
+const UNCERTAIN: &str = "Action response unavailable. Refresh to verify the result.";
+impl Session {
+    /// JSON read; an expired GUI session signs in again and the read is retried once.
+    fn read_json(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, String> {
+        let send = || {
+            let mut request = self.request(method.clone(), path);
+            if let Some(body) = body {
+                request = request.json(body);
+            }
+            request.send().map_err(error)
+        };
+        let seen = self.generation();
+        let mut response = send()?;
+        if looks_expired(response.status(), response.headers().get("content-type")) {
+            self.expired.store(true, Ordering::Release);
+            self.relogin(seen)?;
+            response = send()?;
+            if looks_expired(response.status(), response.headers().get("content-type")) {
+                return Err(EXPIRED.into());
+            }
+        }
+        response
+            .error_for_status()
+            .map_err(error)?
+            .json()
+            .map_err(|_| "Unexpected appliance response. Check account permissions.".into())
+    }
+    pub fn services(&self) -> Result<Value, String> {
+        self.read_json(reqwest::Method::GET, "/api/core/service/search", None)
+    }
+    /// A write: sent at most once and never resent, even after an expired session.
+    pub fn service_action(&self, action: &str, id: &str) -> Result<Value, String> {
+        if !matches!(action, "start" | "restart" | "stop") || !crate::services::valid_id(id) {
+            return Err("Invalid service action.".into());
+        }
+        if self.expired.load(Ordering::Acquire) {
+            self.relogin(self.generation())?;
+        }
+        let response = self
+            .request(reqwest::Method::POST, &format!("/api/core/service/{action}/{id}"))
+            .json(&serde_json::json!({}))
+            .send()
+            .map_err(|_| UNCERTAIN)?;
+        let status = response.status();
+        if looks_expired(status, response.headers().get("content-type")) {
+            self.expired.store(true, Ordering::Release);
+            return Err(UNCERTAIN.into());
+        }
+        let data: Value = response.json().map_err(|_| UNCERTAIN)?;
+        if !status.is_success() {
+            return Err(format!("Appliance answered HTTP {status}: {data}"));
+        }
+        Ok(data)
+    }
+    pub fn system_log(&self, log: &str, body: &Value) -> Result<Value, String> {
+        if !crate::syslog::valid_log(log) {
+            return Err("Invalid log name.".into());
+        }
+        let path = format!("/api/diagnostics/log/core/{log}");
+        self.read_json(reqwest::Method::POST, &path, Some(body))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
