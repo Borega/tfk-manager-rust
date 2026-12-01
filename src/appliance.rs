@@ -60,6 +60,7 @@ pub struct Appliance {
     pub(crate) history: Option<Vec<(String, String)>>,
     pub(crate) delegated: bool,
     pub(crate) proxy_secret: String,
+    pub(crate) proxy_audience: String,
     pub(crate) api_account: [String; 3],
     lease_failures: u32,
     lease_delay: std::time::Duration,
@@ -151,9 +152,10 @@ impl Appliance {
     }
     pub fn restore(&mut self, ctx: egui::Context) {
         self.range = crate::profile::green_range();
-        if let Some((address, user)) = crate::profile::saved_server() {
+        if let Some((address, user, audience)) = crate::profile::saved_server() {
             self.address = address.clone();
             self.user = user.clone();
+            self.proxy_audience = audience;
             self.delegated = true;
             self.remember = true;
             self.run(ctx, "Restoring delegated session…", move || {

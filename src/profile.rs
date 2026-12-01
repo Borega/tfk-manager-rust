@@ -85,14 +85,19 @@ pub fn pin_file(base: &Url) -> Option<PathBuf> {
     )
 }
 
-pub fn saved_server() -> Option<(String, String)> {
+/// Server URL, username and proxy request audience.
+pub fn saved_server() -> Option<(String, String, String)> {
     let v = read("tfk-manager-native/server.json")?;
     Some((
         v["address"].as_str()?.into(),
         v["username"].as_str()?.into(),
+        audience(&v["audience"]),
     ))
 }
-pub fn server() -> Option<(String, String)> {
+fn audience(v: &Value) -> String {
+    v.as_str().unwrap_or(crate::backend::DEFAULT_AUDIENCE).into()
+}
+pub fn server() -> Option<(String, String, String)> {
     if let Some(saved) = saved_server() {
         return Some(saved);
     }
@@ -103,6 +108,7 @@ pub fn server() -> Option<(String, String)> {
     Some((
         data["serverBaseUrl"].as_str()?.into(),
         data["serverUsername"].as_str()?.into(),
+        audience(&data["proxyRequestAudience"]),
     ))
 }
 

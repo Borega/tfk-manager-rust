@@ -38,9 +38,11 @@ impl Appliance {
                             self.password.clear();
                             self.address.clear();
                             self.user.clear();
-                            if let Some((url, user)) = crate::profile::server() {
+                            self.proxy_audience = crate::backend::DEFAULT_AUDIENCE.into();
+                            if let Some((url, user, audience)) = crate::profile::server() {
                                 self.address = url;
                                 self.user = user;
+                                self.proxy_audience = audience;
                             }
                         }
                     });
@@ -68,6 +70,12 @@ impl Appliance {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.proxy_secret)
                                         .password(true).desired_width(350.0),
+                                );
+                                ui.end_row();
+                                ui.label("Proxy request audience");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.proxy_audience)
+                                        .hint_text(crate::backend::DEFAULT_AUDIENCE).desired_width(350.0),
                                 );
                                 ui.end_row();
                                 return;
@@ -140,9 +148,10 @@ impl Appliance {
                         let ca = self.certificate.clone();
                         let delegated=self.delegated;let remember=self.remember && !password.is_empty();let cookie=std::mem::take(&mut self.cookie);
                         let secret = std::mem::take(&mut self.proxy_secret);
+                        let audience = self.proxy_audience.clone();
                         self.run(ui.ctx().clone(), "Signing in…", move || {
                             if delegated {
-                                let mut proxy = Proxy::login(&address, &user, &password, secret)?;
+                                let mut proxy = Proxy::login(&address, &user, &password, secret, &audience)?;
                                 if remember { proxy.remember(&user)?; }
                                 return Ok(Self::connected(Backend::Delegated(proxy)));
                             }

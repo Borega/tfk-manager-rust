@@ -28,8 +28,14 @@ pub struct Proxy {
     client: Client,
     tokens: Arc<Mutex<Tokens>>,
     secret: Arc<String>,
+    audience: Arc<String>,
     pub admin: bool,
     saved_user: Option<String>,
+}
+pub const DEFAULT_AUDIENCE: &str = "tfk-manager-server";
+fn audience(value: &str) -> Arc<String> {
+    let value = value.trim();
+    Arc::new(if value.is_empty() { DEFAULT_AUDIENCE } else { value }.into())
 }
 fn tokens(v: &Value) -> Result<Tokens, String> {
     Ok(Tokens {
@@ -73,7 +79,13 @@ impl Proxy {
             .map_err(|e| e.to_string())?;
         Ok((base, client))
     }
-    pub fn login(url: &str, user: &str, password: &str, secret: String) -> Result<Self, String> {
+    pub fn login(
+        url: &str,
+        user: &str,
+        password: &str,
+        secret: String,
+        request_audience: &str,
+    ) -> Result<Self, String> {
         let (base, client) = Self::connection(url)?;
         let resp = client
             .post(base.join("/api/auth/login").unwrap())
@@ -87,6 +99,7 @@ impl Proxy {
             client,
             tokens: Arc::new(Mutex::new(tokens(&v)?)),
             secret: Arc::new(secret),
+            audience: audience(request_audience),
             admin: v["role"] == "admin",
             saved_user: None,
         })
@@ -102,7 +115,8 @@ impl Proxy {
         Self::credential(&self.base, user)?
             .set_password(
                 &json!({
-                    "refresh": tokens.refresh, "secret": self.secret.as_str(), "admin": self.admin
+                    "refresh": tokens.refresh, "secret": self.secret.as_str(), "admin": self.admin,
+                    "audience": self.audience.as_str()
                 })
                 .to_string(),
             )
@@ -112,7 +126,7 @@ impl Proxy {
         self.persist(user, &self.tokens.lock().unwrap())?;
         crate::profile::write(
             "server.json",
-            &json!({"address": self.base.as_str(), "username": user}),
+            &json!({"address": self.base.as_str(), "username": user, "audience": self.audience.as_str()}),
         )?;
         self.saved_user = Some(user.into());
         Ok(())
@@ -127,6 +141,7 @@ impl Proxy {
             base,
             client,
             admin: data["admin"] == true,
+            audience: audience(data["audience"].as_str().unwrap_or("")),
             saved_user: Some(user.into()),
             secret: Arc::new(
                 data["secret"]
@@ -212,7 +227,7 @@ impl Proxy {
         for attempt in 0..2 {
             let nonce = uuid::Uuid::new_v4().simple().to_string();
             let stamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            let audience = "tfk-manager-server";
+            let audience = self.audience.as_str();
             let mut mac = Hmac::<sha2::Sha256>::new_from_slice(self.secret.as_bytes())
                 .expect("HMAC accepts any key");
             mac.update(
@@ -364,6 +379,11 @@ impl Backend {
 mod tests {
     use super::*;
     #[test]
+    fn blank_proxy_audience_falls_back_to_the_default() {
+        assert_eq!(audience(" ").as_str(), DEFAULT_AUDIENCE);
+        assert_eq!(audience(" school-proxy ").as_str(), "school-proxy");
+    }
+    #[test]
     fn delegated_peripherie_writes_are_rejected_before_sending() {
         let (base, client) = Proxy::connection("http://127.0.0.1:9").unwrap();
         let proxy = Proxy {
@@ -374,6 +394,7 @@ mod tests {
                 refresh: String::new(),
             })),
             secret: Arc::new(String::new()),
+            audience: audience(""),
             admin: true,
             saved_user: None,
         };
@@ -398,6 +419,7 @@ mod tests {
             &var("TFK_TEST_USER"),
             &var("TFK_TEST_PASSWORD"),
             var("TFK_TEST_SECRET"),
+            DEFAULT_AUDIENCE,
         )
         .unwrap();
         assert!(!proxy.admin);
