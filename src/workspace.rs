@@ -21,6 +21,24 @@ fn tint(s: Status) -> Color32 {
         _ => MUTED,
     }
 }
+/// UTF-8, else Windows-1252: Excel's CSV default on German Windows.
+fn decode_text(bytes: Vec<u8>) -> String {
+    // 0x80..=0x9F differ from Latin-1; the five unassigned bytes pass through like Latin-1.
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
+    ];
+    String::from_utf8(bytes).unwrap_or_else(|e| {
+        e.into_bytes()
+            .into_iter()
+            .map(|b| match b {
+                0x80..=0x9F => HIGH[usize::from(b - 0x80)],
+                _ => char::from(b),
+            })
+            .collect()
+    })
+}
 
 struct Paste {
     incoming: bool,
@@ -167,9 +185,9 @@ impl Workspace {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .into_owned();
-                    let result = fs::read_to_string(path)
+                    let result = fs::read(path)
                         .map_err(|e| e.to_string())
-                        .and_then(|text| self.import(incoming, label, &text));
+                        .and_then(|bytes| self.import(incoming, label, &decode_text(bytes)));
                     if let Err(e) = result {
                         self.error = e;
                     }
@@ -508,5 +526,11 @@ mod tests {
         ws.import(false, "Export".into(), data).unwrap();
         assert_eq!(ws.books[0].entries[0].status, Status::Same);
         assert!(ws.books[1].entries.is_empty());
+    }
+    #[test]
+    fn non_utf8_csv_is_decoded_as_windows_1252() {
+        let bytes = b"Gr\xfcn;M\xfcller \x80\x96".to_vec();
+        assert_eq!(decode_text(bytes), "Grün;Müller €–");
+        assert_eq!(decode_text("Grün".as_bytes().to_vec()), "Grün");
     }
 }

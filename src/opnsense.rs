@@ -111,6 +111,17 @@ pub fn normalize_origin(address: &str) -> Result<Url, String> {
     }
     Ok(base)
 }
+/// The page's X-CSRFToken, else a hidden input named like a CSRF field; never an arbitrary one.
+fn csrf_token(html: &str) -> Option<String> {
+    let header = Regex::new(r#"X-CSRFToken"\s*,\s*"([^"]+)""#).unwrap();
+    header.captures(html).map(|c| c[1].to_owned()).or_else(|| {
+        Html::parse_document(html)
+            .select(&Selector::parse("input[type=hidden][name]").unwrap())
+            .find(|n| n.attr("name").unwrap().to_ascii_lowercase().contains("csrf"))
+            .and_then(|n| n.attr("value"))
+            .map(str::to_owned)
+    })
+}
 fn error(e: reqwest::Error) -> String {
     format!("OPNsense request failed: {}", e.without_url())
 }
@@ -259,18 +270,9 @@ impl Session {
         {
             return Err("Login declined or session expired.".into());
         }
-        let header = Regex::new(r#"X-CSRFToken"\s*,\s*"([^"]+)""#).unwrap();
         let csrf = [&dashboard, &response, &login]
             .into_iter()
-            .find_map(|html| {
-                header.captures(html).map(|c| c[1].to_owned()).or_else(|| {
-                    Html::parse_document(html)
-                        .select(&selector)
-                        .next()
-                        .and_then(|n| n.attr("value"))
-                        .map(str::to_owned)
-                })
-            });
+            .find_map(|html| csrf_token(html));
         Ok(Self {
             base,
             live: Arc::new(Mutex::new(Live {
@@ -350,23 +352,21 @@ impl Session {
             Ok(s) => return Ok(s),
             Err(e) => e,
         };
-        if let Some([user, key, secret]) = self.api_account()? {
-            let mut tried = HashSet::new();
+        // OPNsense API accounts authenticate with basic auth key:secret.
+        if let Some([_, key, secret]) = self.api_account()?
+            && !key.is_empty()
+            && !secret.is_empty()
+        {
             for path in ["/api/tfk/dhcp/static_leases", "/api/tfk/staticleases/get"] {
-                for (id, password) in [(&key, &secret), (&user, &secret), (&user, &key)] {
-                    if id.is_empty() || password.is_empty() || !tried.insert((path, id, password)) {
-                        continue;
-                    }
-                    if let Ok(data) = self
-                        .request(reqwest::Method::GET, path)
-                        .basic_auth(id, Some(password))
-                        .send()
-                        .and_then(|r| r.error_for_status())
-                        .and_then(|r| r.json::<Value>())
-                        && let Ok(snapshot) = Self::decode_snapshot(&data)
-                    {
-                        return Ok(snapshot);
-                    }
+                if let Ok(data) = self
+                    .request(reqwest::Method::GET, path)
+                    .basic_auth(&key, Some(&secret))
+                    .send()
+                    .and_then(|r| r.error_for_status())
+                    .and_then(|r| r.json::<Value>())
+                    && let Ok(snapshot) = Self::decode_snapshot(&data)
+                {
+                    return Ok(snapshot);
                 }
             }
         }
@@ -970,6 +970,13 @@ Content-Length: {}
         assert_eq!(snapshot.other[0].ip.to_string(), "10.9.0.1");
         let broken = serde_json::json!({"lan":[{"ip":"bad","mac":"02:00:00:00:00:03"}],"opt4":[]});
         assert!(Session::decode_snapshot(&broken).is_err());
+    }
+    #[test]
+    fn csrf_fallback_only_takes_csrf_named_inputs() {
+        assert_eq!(csrf_token(r#"set("X-CSRFToken", "t")"#).as_deref(), Some("t"));
+        let form = "<input type='hidden' name='x' value='y'><input type='hidden' name='__CSRF_magic' value='z'>";
+        assert_eq!(csrf_token(form).as_deref(), Some("z"));
+        assert_eq!(csrf_token("<input type='hidden' name='x' value='y'>"), None);
     }
 }
 
