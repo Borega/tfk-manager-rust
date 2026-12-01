@@ -28,5 +28,10 @@ Rules for every step
 
 9. Merge both Phase 3 branches, resolve conflicts, full test + clippy, update README.
 
+## Phase 5 – GUI rework and full log reader
+
+10. **Rework the GUI look.** Audit the current egui screens (layout, spacing, typography, colours, empty/loading/error states, table density, dialogs) and define a small shared style module (palette, spacing, card/table/button helpers) used by every page. Consistent page headers, status bar for connection/session state, clearer destructive-action styling, keyboard focus and accessible contrast. No behaviour change; screenshots before/after.
+11. **Log reader for every accessible log.** Extend the System log page into a general log reader: discover which `POST /api/diagnostics/log/core/{name}` logs the account can read instead of a fixed list (known readable: audit, system, configd, gateways, resolver, dhcpd, dnsmasq, openvpn, pkg, filter, firewall, lighttpd, portalauth, ntpd); hide or mark unreadable ones. Paging (`current`/`rowCount`), client-side search for filter/firewall (server-side search there scans the whole file and times out), severity filter, auto-refresh/tail toggle, export to CSV. Firewall rule logs stay on the live stream (`/api/diagnostics/firewall/log` is not readable by the GUI account).
+
 ## Out of scope
 MSD webfilter (provider access down). macOS build verification (needs a Mac).
