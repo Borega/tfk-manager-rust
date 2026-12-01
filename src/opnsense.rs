@@ -13,7 +13,17 @@ use std::{
     time::Duration,
 };
 
-pub const NETWORKS: [&str; 2] = ["Grünes Netz", "BYOD"];
+pub struct Vlan {
+    pub label: &'static str,
+    pub iface: &'static str,
+    pub aliases: &'static [&'static str],
+}
+/// Managed VLANs; `aliases[1]` is the name the delegated server uses.
+pub const VLANS: [Vlan; 3] = [
+    Vlan { label: "Grünes Netz", iface: "lan", aliases: &["lan", "Gruen"] },
+    Vlan { label: "BYOD", iface: "opt4", aliases: &["opt4", "WLANBYOD"] },
+    Vlan { label: "Peripherie", iface: "opt10", aliases: &["opt10", "Peripherie"] },
+];
 
 #[derive(Debug)]
 pub enum WriteFailure {
@@ -385,7 +395,7 @@ impl Session {
         let mut seen = HashSet::new();
         let root = data.get("rows").unwrap_or(data);
         for (key, bucket) in root.as_object().ok_or("Missing interface buckets.")? {
-            if !matches!(key.as_str(), "lan" | "Gruen" | "opt4" | "WLANBYOD") {
+            if !VLANS.iter().any(|v| v.aliases.contains(&key.as_str())) {
                 collect_static(
                     bucket.get("leases").unwrap_or(bucket),
                     &mut other,
@@ -611,22 +621,23 @@ fn collect_static(
     }
     Ok(())
 }
-fn parse_static(payload: &Value) -> Result<[Vec<Lease>; 2], String> {
+fn parse_static(payload: &Value) -> Result<[Vec<Lease>; VLANS.len()], String> {
     let root = payload.get("rows").unwrap_or(payload);
-    let mut result = [Vec::new(), Vec::new()];
-    for (i, aliases) in [["lan", "Gruen"], ["opt4", "WLANBYOD"]].iter().enumerate() {
+    let mut result: [Vec<Lease>; VLANS.len()] = Default::default();
+    for (i, vlan) in VLANS.iter().enumerate() {
         let mut found = false;
         let mut seen = HashSet::new();
-        for bucket in aliases.iter().filter_map(|k| root.get(k)) {
+        for bucket in vlan.aliases.iter().filter_map(|k| root.get(k)) {
             let leases = bucket.get("leases").unwrap_or(bucket);
             if !(leases.is_array() || leases.is_object()) {
-                return Err(format!("Invalid {} snapshot", NETWORKS[i]));
+                return Err(format!("Invalid {} snapshot", vlan.label));
             }
             collect_static(leases, &mut result[i], &mut seen, true)?;
             found = true;
         }
-        if !found {
-            return Err(format!("Missing {} in static lease response", NETWORKS[i]));
+        // Older appliances do not return Peripherie; only lan and opt4 are required.
+        if !found && i < 2 {
+            return Err(format!("Missing {} in static lease response", vlan.label));
         }
     }
     Ok(result)
@@ -670,12 +681,11 @@ pub(crate) fn parse_dynamic(payload: &Value) -> Result<Vec<Dynamic>, String> {
             _ => false,
         };
         result.push(Dynamic {
-            iface: match iface {
-                "lan" | "Gruen" => NETWORKS[0],
-                "opt4" | "WLANBYOD" => NETWORKS[1],
-                other => other,
-            }
-            .into(),
+            iface: VLANS
+                .iter()
+                .find(|v| v.aliases.contains(&iface))
+                .map_or(iface, |v| v.label)
+                .into(),
             ip: ip.into(),
             mac,
             name: field(row, &["hostname"]).into(),
@@ -839,7 +849,7 @@ mod tests {
             }
         });
         let session = Session::login(&base, "test", "fixture", None).unwrap();
-        let [green, byod] = session.reservation_snapshot().unwrap().managed;
+        let [green, byod, peripherie] = session.reservation_snapshot().unwrap().managed;
         assert_eq!(green[0].name, "Desk");
         assert!(byod.is_empty());
         let dynamic = session.dynamic_leases().unwrap();
@@ -849,7 +859,7 @@ mod tests {
         let mut draft = Draft::from_dynamic(&dynamic[0]).unwrap();
         draft.name = "Tablet".into();
         let mut snapshot = Snapshot {
-            managed: [green, byod],
+            managed: [green, byod, peripherie],
             other: Vec::new(),
         };
         session
@@ -958,17 +968,23 @@ Content-Length: {}
         let row =
             serde_json::json!({"hostname":"Mobile","ip":"10.0.0.2","mac":"02:00:00:00:00:01"});
         let data = serde_json::json!({"rows":{"lan":[],"opt4":[row],"opt10":[row]}});
-        let [green, byod] = parse_static(&data).unwrap();
+        let [green, byod, peripherie] = parse_static(&data).unwrap();
         assert!(green.is_empty());
         assert_eq!(byod.len(), 1);
+        assert_eq!(peripherie.len(), 1);
+        let older = parse_static(&serde_json::json!({"lan":[],"opt4":[],"Peripherie":[row]})).unwrap();
+        assert_eq!(older[2].len(), 1);
+        let older = parse_static(&serde_json::json!({"lan":[],"opt4":[row]})).unwrap();
+        assert!(older[2].is_empty());
         assert!(parse_static(&serde_json::json!({"lan":[]})).is_err());
+        assert!(parse_static(&serde_json::json!({"opt4":[],"opt10":[]})).is_err());
     }
     #[test]
     fn nameless_reservations_are_kept_and_broken_other_rows_skipped() {
         let data = serde_json::json!({
             "lan":[{"ip":"10.0.0.3","mac":"02:00:00:00:00:03"}],
             "opt4":[],
-            "opt10":[{"ip":"10.9.0.1","mac":"02:00:00:00:00:09"},{"ip":"bad","mac":"02:00:00:00:00:0A"},{"ip":"10.9.0.2"}]
+            "opt2":[{"ip":"10.9.0.1","mac":"02:00:00:00:00:09"},{"ip":"bad","mac":"02:00:00:00:00:0A"},{"ip":"10.9.0.2"}]
         });
         let snapshot = Session::decode_snapshot(&data).unwrap();
         assert_eq!(snapshot.managed[0][0].name, "");

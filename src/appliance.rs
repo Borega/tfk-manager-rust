@@ -1,7 +1,7 @@
 use crate::backend::{Backend, Proxy};
 use crate::conversion::{self, Action, Draft, Snapshot};
 use crate::{
-    opnsense::{Dynamic, NETWORKS, Session},
+    opnsense::{Dynamic, Session, VLANS},
     workspace::{Workspace, card},
 };
 use eframe::egui::{self, RichText, Ui};
@@ -230,7 +230,7 @@ impl Appliance {
             );
             Ok(Self::refresh_after(
                 &session,
-                format!("{} · {}", NETWORKS[batch.network], report.join("\n")),
+                format!("{} · {}", VLANS[batch.network].label, report.join("\n")),
                 true,
             ))
         });
@@ -390,11 +390,8 @@ impl Appliance {
                 let mut summary = vec!["Connected to OPNsense".to_owned()];
                 match static_rows {
                     Ok(s) => {
-                        summary.push(format!(
-                            "{} / {} static",
-                            s.managed[0].len(),
-                            s.managed[1].len()
-                        ));
+                        let counts: Vec<_> = s.managed.iter().map(|m| m.len().to_string()).collect();
+                        summary.push(format!("{} static", counts.join(" / ")));
                         workspace.set_appliance_snapshot(s.managed.clone(), &self.active_address);
                         self.snapshot = Some(s);
                     }
@@ -413,10 +410,14 @@ impl Appliance {
             Ok(Reply::Static(snapshot)) => {
                 let rows = snapshot.managed.clone();
                 self.snapshot = Some(snapshot);
+                let counts: Vec<_> = VLANS
+                    .iter()
+                    .zip(&rows)
+                    .map(|(v, r)| format!("{} {}", r.len(), v.label))
+                    .collect();
                 let msg = format!(
-                    "Loaded {} Grünes Netz and {} BYOD reservations into Lease management.",
-                    rows[0].len(),
-                    rows[1].len()
+                    "Loaded {} reservations into Lease management.",
+                    counts.join(", ")
                 );
                 workspace.set_appliance_snapshot(rows, &self.active_address);
                 msg
@@ -459,7 +460,7 @@ impl Appliance {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.add_enabled_ui(self.pending.is_none(), |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.strong(NETWORKS[draft.network]);
+                        ui.strong(VLANS[draft.network].label);
                         ui.monospace(&draft.mac);
                     });
                     ui.separator();
@@ -635,11 +636,15 @@ impl Appliance {
         });
         if let Some(snapshot) = &self.snapshot {
             ui.horizontal_wrapped(|ui| {
-                for (i, label) in NETWORKS.iter().enumerate() {
+                for (i, vlan) in VLANS.iter().enumerate() {
+                    let label = vlan.label;
+                    let file = if i == 0 {
+                        "export_static.csv".into()
+                    } else {
+                        format!("export_static_{}.csv", vlan.aliases[1].to_lowercase())
+                    };
                     if ui.button(format!("Export {label} CSV…")).clicked()
-                        && let Some(path) = rfd::FileDialog::new()
-                            .set_file_name(["export_static.csv", "export_static_wlanbyod.csv"][i])
-                            .save_file()
+                        && let Some(path) = rfd::FileDialog::new().set_file_name(file).save_file()
                     {
                         let result = (|| -> Result<(), csv::Error> {
                             let mut w =
@@ -676,17 +681,15 @@ impl Appliance {
         ui.add_space(12.0);
         ui.heading("Dynamic leases");
         ui.horizontal(|ui| {
-            for (i, label) in ["All interfaces", NETWORKS[0], NETWORKS[1]]
-                .iter()
-                .enumerate()
-            {
-                ui.selectable_value(&mut self.filter, i, *label);
+            ui.selectable_value(&mut self.filter, 0, "All interfaces");
+            for (i, vlan) in VLANS.iter().enumerate() {
+                ui.selectable_value(&mut self.filter, i + 1, vlan.label);
             }
         });
         let filtered: Vec<_> = self
             .dynamic
             .iter()
-            .filter(|r| self.filter == 0 || r.iface == NETWORKS[self.filter - 1])
+            .filter(|r| self.filter == 0 || r.iface == VLANS[self.filter - 1].label)
             .collect();
         if ui.button("Export displayed dynamic leases…").clicked()
             && let Some(path) = rfd::FileDialog::new()
@@ -707,11 +710,8 @@ impl Appliance {
                     "MovableToStatic",
                 ])?;
                 for &r in &filtered {
-                    let iface = match r.iface.as_str() {
-                        "Grünes Netz" => "Gruen",
-                        "BYOD" => "WLANBYOD",
-                        s => s,
-                    };
+                    let vlan = VLANS.iter().find(|v| v.label == r.iface);
+                    let iface = vlan.map_or(r.iface.as_str(), |v| v.aliases[1]);
                     w.write_record([
                         iface,
                         &r.name,
@@ -721,7 +721,7 @@ impl Appliance {
                         &r.end,
                         &r.status,
                         if r.online { "1" } else { "0" },
-                        if NETWORKS.contains(&r.iface.as_str()) {
+                        if vlan.is_some() {
                             "1"
                         } else {
                             "0"

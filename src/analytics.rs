@@ -1,6 +1,6 @@
 use crate::appliance::{Appliance, Reply};
 use crate::backend::Backend;
-use crate::opnsense::NETWORKS;
+use crate::opnsense::VLANS;
 use eframe::egui::{self, Ui};
 
 impl Appliance {
@@ -26,7 +26,7 @@ impl Appliance {
             .chain(
                 self.dynamic
                     .iter()
-                    .filter(|l| l.iface == NETWORKS[0])
+                    .filter(|l| l.iface == VLANS[0].label)
                     .filter_map(|l| l.ip.parse().ok()),
             )
             .filter(|ip| (start..=end).contains(ip))

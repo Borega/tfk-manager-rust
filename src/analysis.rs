@@ -1,17 +1,16 @@
 use crate::{
     conversion::Snapshot,
     firewall::Firewall,
-    opnsense::{Dynamic, NETWORKS},
+    opnsense::{Dynamic, VLANS},
 };
 use eframe::egui;
 use std::{cmp::Reverse, collections::BTreeMap, net::Ipv4Addr};
 
-const SEGMENTS: [&str; 4] = [
-    "Static Grünes Netz",
-    "Static BYOD",
-    "Dynamic Grünes Netz",
-    "Dynamic BYOD",
-];
+/// Static segments come first, one per VLAN, followed by the dynamic ones.
+fn segment_label(segment: usize) -> String {
+    let kind = if segment < VLANS.len() { "Static" } else { "Dynamic" };
+    format!("{kind} {}", VLANS[segment % VLANS.len()].label)
+}
 
 #[derive(Default)]
 struct Activity {
@@ -74,11 +73,11 @@ pub fn show(
         let row = devices.entry(ip).or_insert_with(|| Device {
             name: "",
             mac: "",
-            segment: if lease.iface == NETWORKS[1] { 3 } else { 2 },
+            segment: VLANS.len() + VLANS.iter().position(|v| v.label == lease.iface).unwrap_or(0),
             corroborated: false,
             activity: Activity::default(),
         });
-        row.corroborated |= row.segment < 2
+        row.corroborated |= row.segment < VLANS.len()
             && ((!row.mac.is_empty() && row.mac.eq_ignore_ascii_case(&lease.mac))
                 || (!row.name.is_empty() && row.name.eq_ignore_ascii_case(&lease.name)));
         if row.mac.is_empty() {
@@ -140,13 +139,14 @@ pub fn show(
     }
     let inactive = devices
         .values()
-        .filter(|d| d.segment < 2 && d.activity.pass + d.activity.block == 0)
+        .filter(|d| d.segment < VLANS.len() && d.activity.pass + d.activity.block == 0)
         .count();
     ui.label(format!(
         "{inactive} static devices without observed firewall activity"
     ));
     ui.collapsing("Segment health", |ui| {
-        for (i, label) in SEGMENTS.iter().enumerate() {
+        for i in 0..2 * VLANS.len() {
+            let label = segment_label(i);
             let known = devices.values().filter(|d| d.segment == i).count();
             let rows: Vec<_> = active.iter().filter(|(_, d)| d.segment == i).collect();
             let blocks: usize = rows.iter().map(|(_, d)| d.activity.block).sum();
@@ -168,7 +168,7 @@ pub fn show(
             ui.collapsing(format!("{ip}  {name}  ·  risk {}", d.risk()), |ui| {
                 ui.label(format!(
                     "{} · {} · {} identity confidence",
-                    SEGMENTS[d.segment],
+                    segment_label(d.segment),
                     d.mac,
                     d.confidence()
                 ));

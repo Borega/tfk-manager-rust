@@ -1,7 +1,7 @@
 use crate::{
     conversion::{Change, Snapshot},
     inventory::Lease,
-    opnsense::{self, Dynamic, Session, WriteFailure},
+    opnsense::{self, Dynamic, Session, VLANS, WriteFailure},
 };
 use hmac::{Hmac, Mac};
 use reqwest::{Url, blocking::Client};
@@ -293,16 +293,10 @@ impl Backend {
                     .as_array()
                     .ok_or("Missing delegated static lease rows.")?
                 {
-                    let managed = match row["iface"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .as_str()
-                    {
-                        "lan" | "gruen" => Some(0),
-                        "opt4" | "wlanbyod" => Some(1),
-                        _ => None,
-                    };
+                    let iface = row["iface"].as_str().unwrap_or("");
+                    let managed = VLANS
+                        .iter()
+                        .position(|v| v.aliases.iter().any(|a| a.eq_ignore_ascii_case(iface)));
                     let ip = row["ip"].as_str().unwrap_or("").parse();
                     let mac = row["mac"].as_str().filter(|m| !m.is_empty());
                     // Other interfaces only feed conflict checks; skip rows that cannot conflict.
@@ -351,16 +345,15 @@ impl Backend {
                 };
                 let mut payload = c.payload();
                 let iface = payload.as_object_mut().unwrap().remove("if").unwrap();
-                payload["iface"] = if from_dynamic {
-                    match iface.as_str() {
-                        Some("lan") => "Gruen",
-                        Some("opt4") => "WLANBYOD",
-                        _ => return Err(WriteFailure::Rejected("Invalid source VLAN.".into())),
-                    }
-                    .into()
-                } else {
-                    iface
+                // The delegated server only manages Grünes Netz and BYOD.
+                let Some(vlan) = VLANS[..2].iter().find(|v| iface == v.iface) else {
+                    return Err(WriteFailure::Rejected(if iface == VLANS[2].iface {
+                        "Peripherie changes are not supported by the delegated server.".into()
+                    } else {
+                        "Invalid source VLAN.".into()
+                    }));
                 };
+                payload["iface"] = if from_dynamic { vlan.aliases[1] } else { vlan.iface }.into();
                 p.execute(op, payload).map(|_| ())
             }
         }
@@ -370,6 +363,32 @@ impl Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delegated_peripherie_writes_are_rejected_before_sending() {
+        let (base, client) = Proxy::connection("http://127.0.0.1:9").unwrap();
+        let proxy = Proxy {
+            base,
+            client,
+            tokens: Arc::new(Mutex::new(Tokens {
+                access: String::new(),
+                refresh: String::new(),
+            })),
+            secret: Arc::new(String::new()),
+            admin: true,
+            saved_user: None,
+        };
+        let change = Change {
+            path: "add_static_lease",
+            body: json!({"if":"opt10","hostname":"Printer","ip":"10.9.0.5","mac":"02:00:00:00:00:05"}),
+            description: String::new(),
+        };
+        for from_dynamic in [true, false] {
+            let err = Backend::Delegated(proxy.clone())
+                .apply(&change, from_dynamic)
+                .unwrap_err();
+            assert!(err.to_string().contains("not supported by the delegated server"));
+        }
+    }
     #[test]
     #[ignore = "requires an explicitly configured read-only server"]
     fn delegated_live_reads() {

@@ -1,18 +1,25 @@
 use crate::{
     inventory::Lease,
-    opnsense::{Dynamic, NETWORKS},
+    opnsense::{Dynamic, VLANS},
 };
 use std::{collections::HashSet, net::Ipv4Addr};
 
 pub struct Snapshot {
-    pub managed: [Vec<Lease>; 2],
+    pub managed: [Vec<Lease>; VLANS.len()],
     pub other: Vec<Lease>,
 }
 impl Snapshot {
     fn rows(&self, network: usize) -> impl Iterator<Item = &Lease> {
+        // Own VLAN first so reviews prefer a match on the target interface.
         self.managed[network]
             .iter()
-            .chain(&self.managed[1 - network])
+            .chain(
+                self.managed
+                    .iter()
+                    .enumerate()
+                    .filter(move |&(i, _)| i != network)
+                    .flat_map(|(_, rows)| rows),
+            )
             .chain(&self.other)
     }
 }
@@ -45,7 +52,7 @@ fn valid_mac(mac: &str) -> bool {
 impl Draft {
     pub fn from_dynamic(row: &Dynamic) -> Option<Self> {
         Some(Self {
-            network: NETWORKS.iter().position(|&n| n == row.iface)?,
+            network: VLANS.iter().position(|v| v.label == row.iface)?,
             name: row.name.clone(),
             ip: row.ip.clone(),
             mac: row.mac.clone(),
@@ -154,7 +161,7 @@ impl Change {
 pub fn prepare(draft: &Draft, action: &Action, snapshot: &Snapshot) -> Result<Change, String> {
     let mut lease = draft.lease()?;
     let review = review(draft, snapshot);
-    let iface = ["lan", "opt4"][draft.network];
+    let iface = VLANS[draft.network].iface;
     let (path, verb, old) = match action {
         Action::Add => {
             if review.target().is_some() {
@@ -204,7 +211,7 @@ pub fn prepare(draft: &Draft, action: &Action, snapshot: &Snapshot) -> Result<Ch
         body,
         description: format!(
             "{verb} {} · {} · {} on {}",
-            lease.name, lease.ip, lease.mac, NETWORKS[draft.network]
+            lease.name, lease.ip, lease.mac, VLANS[draft.network].label
         ),
     })
 }
@@ -230,11 +237,11 @@ mod tests {
     }
     #[test]
     fn both_interfaces_and_update_field_combinations() {
-        for n in 0..2 {
+        for (n, vlan) in VLANS.iter().enumerate() {
             let mut s = empty();
             let mut d = draft(n);
             let add = prepare(&d, &Action::Add, &s).unwrap();
-            assert_eq!(add.body["if"], ["lan", "opt4"][n]);
+            assert_eq!(add.body["if"], vlan.iface);
             assert_eq!(add.path, "add_static_lease");
             let mut old = d.lease().unwrap();
             old.ip = "10.7.1.9".parse().unwrap();
@@ -255,7 +262,7 @@ mod tests {
                 assert_eq!(c.path, "update_static_lease");
                 assert_eq!(c.body["hostname"], old.name);
                 assert_eq!(c.body["oldmac"], old.mac);
-                assert_eq!(c.body["if"], ["lan", "opt4"][n]);
+                assert_eq!(c.body["if"], vlan.iface);
                 assert_eq!(
                     c.body["mac"],
                     if mac {

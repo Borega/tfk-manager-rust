@@ -1,4 +1,5 @@
 use crate::inventory::{Inventory, Lease, Source, Status, parse};
+use crate::opnsense::VLANS;
 use eframe::egui::{self, Color32, RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 use std::fs;
@@ -47,10 +48,10 @@ struct Paste {
 }
 
 pub struct Workspace {
-    books: [Inventory; 2],
+    books: [Inventory; VLANS.len()],
     network: usize,
-    ignored: [[Vec<String>; 2]; 2],
-    acknowledged: [bool; 2],
+    ignored: [[Vec<String>; 2]; VLANS.len()],
+    acknowledged: [bool; VLANS.len()],
     query: String,
     filter: Option<Status>,
     descending: bool,
@@ -66,7 +67,7 @@ impl Default for Workspace {
             books: Default::default(),
             network: 0,
             ignored: Default::default(),
-            acknowledged: [false; 2],
+            acknowledged: Default::default(),
             query: String::new(),
             filter: None,
             descending: false,
@@ -99,7 +100,7 @@ impl Workspace {
         self.detail = None;
         self.refresh();
     }
-    pub fn set_appliance_snapshot(&mut self, rows: [Vec<Lease>; 2], address: &str) {
+    pub fn set_appliance_snapshot(&mut self, rows: [Vec<Lease>; VLANS.len()], address: &str) {
         for (i, (book, rows)) in self.books.iter_mut().zip(rows).enumerate() {
             self.ignored[i][1].clear();
             book.existing = Some(Source {
@@ -211,8 +212,8 @@ impl Workspace {
             }
         });
         ui.horizontal(|ui| {
-            for (i, label) in crate::opnsense::NETWORKS.iter().enumerate() {
-                if ui.selectable_label(self.network == i, *label).clicked() && self.network != i {
+            for (i, vlan) in VLANS.iter().enumerate() {
+                if ui.selectable_label(self.network == i, vlan.label).clicked() && self.network != i {
                     self.network = i;
                     self.query.clear();
                     self.filter = None;
@@ -500,14 +501,14 @@ mod tests {
     #[test]
     fn mixed_csv_keeps_valid_rows_and_resets_only_its_vlan_acknowledgement() {
         let mut ws = Workspace {
-            acknowledged: [true, true],
+            acknowledged: [true; VLANS.len()],
             ..Default::default()
         };
         let csv = "Name;MAC;IP\nIncomplete;\nBad MAC;xy;10.0.0.1\nGood;01-02-03-04-05-06;10.0.0.2;extra\nBad IP;01:02:03:04:05:07;bad";
         ws.import(true, "mixed".into(), csv).unwrap();
         assert_eq!(ws.books[0].entries.len(), 1);
         assert_eq!(ws.books[0].entries[0].lease.name, "Good");
-        assert_eq!(ws.acknowledged, [false, true]);
+        assert_eq!(ws.acknowledged, [false, true, true]);
         let errors = &ws.ignored[0][0];
         assert_eq!(errors.len(), 3);
         assert!(errors[0].contains("Line 2: Missing fields"));

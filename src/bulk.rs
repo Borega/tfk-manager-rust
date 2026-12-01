@@ -1,7 +1,7 @@
 use crate::{
     conversion::Change,
     inventory::{Inventory, Lease, Status},
-    opnsense::NETWORKS,
+    opnsense::VLANS,
 };
 use eframe::egui;
 use std::collections::HashSet;
@@ -43,7 +43,7 @@ impl Operation {
         }
     }
     fn change(&self, network: usize) -> Change {
-        let iface = ["lan", "opt4"][network];
+        let iface = VLANS[network].iface;
         let row = self.lease();
         let body = serde_json::json!({"if":iface,"ip":row.ip.to_string(),"mac":row.mac,"hostname":row.name});
         let (path, body) = match self {
@@ -164,7 +164,7 @@ impl Review {
     pub fn show(&mut self, ctx: &egui::Context, live: Option<&str>) -> Option<Decision> {
         let mut decision = None;
         let mut open = true;
-        let title = format!("Review static changes · {}", NETWORKS[self.network]);
+        let title = format!("Review static changes · {}", VLANS[self.network].label);
         egui::Window::new(title)
             .open(&mut open)
             .collapsible(false)
@@ -229,7 +229,7 @@ impl Review {
                     ui.label(format!(
                         "Destination: {} · {}",
                         live.unwrap_or_default(),
-                        NETWORKS[self.network]
+                        VLANS[self.network].label
                     ));
                     ui.checkbox(&mut self.confirmed, "I confirm the selected changes");
                 }
@@ -255,7 +255,7 @@ impl Review {
                                 .collect::<Vec<_>>();
                             decision = Some(Decision::Preview(format!(
                                 "{} · {} planned changes\n{}",
-                                NETWORKS[self.network],
+                                VLANS[self.network].label,
                                 lines.len(),
                                 lines.join("\n")
                             )));
@@ -549,13 +549,13 @@ mod tests {
             c.selected = true;
         }
         let batch = review.batch();
-        for network in 0..2 {
+        for (network, vlan) in VLANS.iter().enumerate() {
             let paths: Vec<_> = batch
                 .operations
                 .iter()
                 .map(|op| {
                     let change = op.change(network);
-                    assert_eq!(change.body["if"], ["lan", "opt4"][network]);
+                    assert_eq!(change.body["if"], vlan.iface);
                     if change.path == "del_static_lease" {
                         assert!(change.body.get("hostname").is_none());
                     }
