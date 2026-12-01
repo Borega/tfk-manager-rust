@@ -23,6 +23,34 @@ impl std::fmt::Display for WriteFailure {
         }
     }
 }
+/// Login failure; `Untrusted` carries the appliance origin and its unverified leaf certificate.
+#[derive(Debug)]
+pub enum LoginError {
+    Untrusted(Url, Vec<u8>),
+    Failed(String),
+}
+impl std::fmt::Display for LoginError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Untrusted(_, der) => write!(
+                f,
+                "Untrusted certificate, SHA-256 fingerprint {}",
+                crate::pin::fingerprint(der)
+            ),
+            Self::Failed(msg) => f.write_str(msg),
+        }
+    }
+}
+impl From<String> for LoginError {
+    fn from(msg: String) -> Self {
+        Self::Failed(msg)
+    }
+}
+impl From<&str> for LoginError {
+    fn from(msg: &str) -> Self {
+        Self::Failed(msg.into())
+    }
+}
 #[derive(Clone)]
 pub struct Session {
     base: Url,
@@ -42,7 +70,7 @@ impl Session {
         password: &str,
         ca: Option<&Path>,
     ) -> Result<Self, String> {
-        Self::authenticate(address, user, password, ca, "")
+        Self::authenticate(address, user, password, ca, "").map_err(|e| e.to_string())
     }
     pub fn authenticate(
         address: &str,
@@ -50,7 +78,7 @@ impl Session {
         password: &str,
         ca: Option<&Path>,
         cookies: &str,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, LoginError> {
         let base =
             Url::parse(address.trim()).map_err(|_| "Enter the HTTPS address of the appliance.")?;
         if base.scheme() != "https"
@@ -67,6 +95,7 @@ impl Session {
             return Err("Enter the appliance origin, including its port.".into());
         }
         let origin = base.origin();
+        let pinned = crate::profile::pin_file(&base).filter(|p| p.exists());
         let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
         let build_client = || -> Result<reqwest::ClientBuilder, String> {
             let mut builder = reqwest::Client::builder()
@@ -77,23 +106,17 @@ impl Session {
             .redirect(Policy::none());
             if let Some(path) = ca {
                 let bytes = std::fs::read(path).map_err(|e| format!("Certificate: {e}"))?;
-                builder = if path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("der"))
-                {
-                    builder
-                        .use_preconfigured_tls(crate::pin::config(bytes)?)
-                        .no_proxy()
-                } else {
+                builder = if crate::pin::is_pem(&bytes) {
                     builder.add_root_certificate(
                         reqwest::Certificate::from_pem(&bytes).map_err(error)?,
                     )
+                } else {
+                    builder
+                        .use_preconfigured_tls(crate::pin::config(bytes)?)
+                        .no_proxy()
                 };
             }
-            if ca.is_none()
-                && let Some(path) = crate::profile::pin_file(&base)
-                && path.exists()
-            {
+            if let Some(path) = pinned.as_ref().filter(|_| ca.is_none()) {
                 let pin = std::fs::read(path).map_err(|e| e.to_string())?;
                 builder = builder
                     .use_preconfigured_tls(crate::pin::config(pin)?)
@@ -142,10 +165,25 @@ impl Session {
             }
             jar.add_cookie_str(&format!("{pair}; Path=/; Secure"), &base);
         }
+        // A TLS handshake the system trust rejects surfaces as a connect error; if an
+        // unverified probe then succeeds, offer trust on first use instead.
+        let first = |url: Url| -> Result<reqwest::blocking::Response, LoginError> {
+            client.get(url).send().map_err(|e| {
+                if e.is_connect()
+                    && !e.is_timeout()
+                    && ca.is_none()
+                    && pinned.is_none()
+                    && let Ok(der) = crate::pin::probe(&base)
+                {
+                    return LoginError::Untrusted(base.clone(), der);
+                }
+                error(e).into()
+            })
+        };
         let (login, response) = if password.is_empty() && !cookies.trim().is_empty() {
             (String::new(), String::new())
         } else {
-            let login = page(client.get(base.clone()).send().map_err(error)?)?;
+            let login = page(first(base.clone())?)?;
 
             let mut fields: HashMap<String, String> = Html::parse_document(&login)
                 .select(&selector)
@@ -170,12 +208,7 @@ impl Session {
             )?;
             (login, response)
         };
-        let dashboard = page(
-            client
-                .get(base.join("ui/core/dashboard").unwrap())
-                .send()
-                .map_err(error)?,
-        )?;
+        let dashboard = page(first(base.join("ui/core/dashboard").unwrap())?)?;
         if dashboard.to_lowercase().contains("anmelden")
             || Html::parse_document(&dashboard)
                 .select(&Selector::parse("input[name=usernamefld], #usernamefld").unwrap())

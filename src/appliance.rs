@@ -35,6 +35,12 @@ enum Reply {
     Notice(String),
     Static(Snapshot),
     Dynamic(Vec<Dynamic>),
+    Untrusted {
+        origin: reqwest::Url,
+        der: Vec<u8>,
+        password: String,
+        cookie: String,
+    },
 }
 
 #[derive(Default)]
@@ -60,6 +66,7 @@ pub struct Appliance {
     lease_delay: std::time::Duration,
     lease_success: Option<std::time::Instant>,
     certificate: Option<PathBuf>,
+    untrusted: Option<(reqwest::Url, Vec<u8>)>,
     session: Option<Backend>,
     pending: Option<Receiver<Result<Reply, String>>>,
     message: String,
@@ -536,6 +543,19 @@ impl Appliance {
                 )
             }
             Ok(Reply::Notice(msg)) => msg,
+            Ok(Reply::Untrusted {
+                origin,
+                der,
+                password,
+                cookie,
+            }) => {
+                self.password = password;
+                self.cookie = cookie;
+                let msg = crate::opnsense::LoginError::Untrusted(origin.clone(), der.clone())
+                    .to_string();
+                self.untrusted = Some((origin, der));
+                msg
+            }
             Ok(Reply::Inspect(draft, snapshot)) => {
                 self.draft = Some(draft);
                 self.snapshot = Some(snapshot);
@@ -868,10 +888,10 @@ impl Appliance {
                                     .unwrap_or("System trust".into());
                                 if ui
                                     .button(title)
-                                    .on_hover_text("Select a trusted PEM CA or exact appliance certificate in DER format")
+                                    .on_hover_text("Select a trusted PEM CA, or the exact appliance certificate in DER form")
                                     .clicked()
                                     && let Some(p) = rfd::FileDialog::new()
-                                        .add_filter("PEM certificate", &["pem", "crt", "der"])
+                                        .add_filter("Certificate", &["pem", "crt", "cer", "der"])
                                         .pick_file()
                                 {
                                     self.certificate = Some(p);
@@ -886,7 +906,20 @@ impl Appliance {
                         ui.checkbox(&mut self.keep_entered_port, "Use HTTPS port 443 (default appliance port is 81)");
                     }
                     ui.checkbox(&mut self.remember,"Remember this connection in the OS credential store");
-                    if ui
+                    let mut trusted = false;
+                    if let Some((origin, der)) = &self.untrusted {
+                        ui.label(format!("Untrusted certificate, SHA-256 fingerprint {}", crate::pin::fingerprint(der)));
+                        if ui.button("Trust this appliance").on_hover_text("Compare the fingerprint with the appliance before trusting it").clicked() {
+                            let saved = crate::profile::pin_file(origin).ok_or_else(|| "No application data directory".to_owned()).and_then(|path| {
+                                std::fs::create_dir_all(path.parent().unwrap()).and_then(|()| std::fs::write(&path, der)).map_err(|e| format!("Could not save certificate: {e}"))
+                            });
+                            match saved {
+                                Ok(()) => trusted = true,
+                                Err(e) => self.message = e,
+                            }
+                        }
+                    }
+                    if trusted || ui
                         .add_enabled(
                             !self.address.trim().is_empty()
                                 && ((!self.user.trim().is_empty() && !self.password.is_empty()) || (!self.delegated && !self.cookie.is_empty()))
@@ -899,6 +932,7 @@ impl Appliance {
                             let _ = url.set_port(Some(81));
                             self.address = url.to_string().trim_end_matches('/').to_owned();
                         }
+                        self.untrusted = None;
                         let address = self.address.clone();
                         let user = self.user.clone();
                         let password = std::mem::take(&mut self.password);
@@ -911,7 +945,11 @@ impl Appliance {
                                 if remember { proxy.remember(&user)?; }
                                 return Ok(Self::connected(Backend::Delegated(proxy)));
                             }
-                            let session=Session::authenticate(&address,&user,&password,ca.as_deref(),&cookie)?;
+                            let session = match Session::authenticate(&address,&user,&password,ca.as_deref(),&cookie) {
+                                Ok(session) => session,
+                                Err(crate::opnsense::LoginError::Untrusted(origin, der)) => return Ok(Reply::Untrusted { origin, der, password, cookie }),
+                                Err(e) => return Err(e.to_string()),
+                            };
                             if remember { crate::profile::Saved::remember(&address,&user,&password,ca)?; crate::profile::write("server.json", &serde_json::Value::Null)?; }
                             Ok(Self::connected(Backend::Direct(session)))
                         });
