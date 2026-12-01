@@ -1,7 +1,8 @@
 use crate::backend::Backend;
 use crate::opnsense::Session;
 use eframe::egui;
-use egui_extras::{Column, TableBuilder};
+use crate::style;
+use egui_extras::Column;
 use serde_json::{Value, json};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -285,18 +286,18 @@ impl SystemLog {
             });
     }
     pub fn show(&mut self, ui: &mut egui::Ui, session: Option<&Backend>) {
-        ui.heading("System log");
+        style::page_header(ui, "System log", "Read the OPNsense log files this account can access.");
         self.poll();
         let session = match session {
             Some(Backend::Direct(s)) => s,
             Some(_) => {
-                ui.label("System logs require a direct OPNsense connection.");
+                style::empty_state(ui, "System logs require a direct OPNsense connection.");
                 return;
             }
             None => {
                 self.rows.clear();
                 self.probed = false;
-                ui.label("Sign in to OPNsense to read logs.");
+                style::empty_state(ui, "Sign in to OPNsense to read logs.");
                 return;
             }
         };
@@ -334,7 +335,7 @@ impl SystemLog {
                 self.status.clear();
             }
             let idle = self.pending.is_none();
-            if ui.add_enabled(idle, egui::Button::new("Load")).clicked() {
+            if ui.add_enabled(idle, style::primary_button("Load")).clicked() {
                 self.load(ui.ctx(), session, 1);
             }
             let probing = self.probing.is_some();
@@ -411,18 +412,21 @@ impl SystemLog {
                 Err(e) => format!("Could not export log: {e}"),
             };
         }
+        if rows.is_empty() && idle {
+            style::empty_state(ui, "No log entries loaded.");
+            return;
+        }
         egui::ScrollArea::horizontal().show(ui, |ui| {
-            TableBuilder::new(ui)
-                .striped(true)
+            style::table(ui)
                 .resizable(true)
                 .column(Column::initial(165.).clip(true))
                 .column(Column::initial(90.).clip(true))
                 .column(Column::initial(120.).clip(true))
                 .column(Column::remainder().clip(true))
-                .header(26., |mut row| {
+                .header(style::HEADER_HEIGHT, |mut row| {
                     for title in ["Time", "Severity", "Process", "Message"] {
                         row.col(|ui| {
-                            ui.strong(title);
+                            style::header_text(ui, title);
                         });
                     }
                 })

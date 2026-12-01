@@ -21,7 +21,7 @@ In **OPNsense → Dynamic leases**, select **Move…** for a supported VLAN. Rev
 ## Monitoring
 
 - **Services** lists OPNsense services and starts, restarts or stops them after confirmation. Stop is blocked for locked services and DHCP, DNS, VPN, SSH and gateway monitoring. Direct connection only.
-- **System log** reads the OPNsense log files (system, dhcpd, gateways, routing, resolver, audit, configd) with severity and search filters. Direct connection only.
+- **System log** checks which OPNsense log files the account can read (system, dhcpd, filter, resolver, audit and more), greys out the rest, and reads them page by page with severity and search filters, auto-refresh and semicolon CSV export. The filter and firewall logs are searched within the loaded page, because a search on the appliance scans the whole file and times out. Direct connection only.
 
 - **Firewall log** starts or stops the authenticated live stream. Delegated mode uses the server's firewall snapshot operation. Filter by action or search the most recent 500 events.
 - **Network activity** shows the Grünes Netz address range, current and peak usage, and the distribution of firewall actions. With a delegated session it can load a historical dashboard and source freshness for the last day, week or month.
