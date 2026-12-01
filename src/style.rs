@@ -212,6 +212,7 @@ pub fn form_grid(id: &str) -> egui::Grid {
 pub fn field(ui: &mut Ui, edit: egui::TextEdit<'_>) -> egui::Response {
     ui.add_sized(
         [FIELD_WIDTH, CONTROL_HEIGHT],
-        edit.desired_width(FIELD_WIDTH),
+        edit.desired_width(FIELD_WIDTH)
+            .align(egui::Align2::LEFT_CENTER),
     )
 }

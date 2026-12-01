@@ -300,7 +300,8 @@ impl Firewall {
                 ui.label(name);
                 ui.add(
                     egui::ProgressBar::new(count as f32 / self.rows.len().max(1) as f32)
-                        .text(count.to_string()),
+                        .text(count.to_string())
+                        .desired_height(18.0),
                 );
             }
             return;

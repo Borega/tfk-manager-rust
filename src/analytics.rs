@@ -236,7 +236,8 @@ impl Appliance {
                                                                 (v.as_f64().unwrap_or(0.0) / max)
                                                                     as f32,
                                                             )
-                                                            .text(v.to_string()),
+                                                            .text(v.to_string())
+                                                            .desired_height(18.0),
                                                         );
                                                     });
                                                 }
