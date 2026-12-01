@@ -167,14 +167,24 @@ impl Appliance {
             self.certificate = saved.certificate.clone();
             self.run(ctx, "Loading live OPNsense data…", move || {
                 let password = saved.password()?;
-                Session::login(
+                match Session::authenticate(
                     &saved.address,
                     &saved.username,
                     &password,
                     saved.certificate.as_deref(),
-                )
-                .map(Backend::Direct)
-                .map(Self::connected)
+                    "",
+                ) {
+                    Ok(session) => Ok(Self::connected(Backend::Direct(session))),
+                    Err(crate::opnsense::LoginError::Untrusted(origin, der)) => {
+                        Ok(Reply::Untrusted {
+                            origin,
+                            der,
+                            password,
+                            cookie: String::new(),
+                        })
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
             });
         } else {
             self.open_settings = true;
@@ -318,6 +328,7 @@ impl Appliance {
                 let msg = crate::opnsense::LoginError::Untrusted(origin.clone(), der.clone())
                     .to_string();
                 self.untrusted = Some((origin, der));
+                self.open_settings = true;
                 msg
             }
             Ok(Reply::Inspect(draft, snapshot)) => {

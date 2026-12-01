@@ -93,14 +93,24 @@ impl Appliance {
                                 if self.certificate.is_some() && ui.button("Reset").clicked() {
                                     self.certificate = None;
                                 }
+                                if let Some(pin) = crate::opnsense::normalize_origin(&self.address).ok().and_then(|url| crate::profile::pin_file(&url)).filter(|p| p.exists())
+                                    && ui.small_button("Forget trusted certificate").clicked()
+                                {
+                                    self.message = std::fs::remove_file(pin).map_or_else(|e| format!("Could not forget certificate: {e}"), |()| "Trusted certificate forgotten.".into());
+                                }
                             });
                             ui.end_row();
                         });
                     ui.checkbox(&mut self.remember,"Remember this connection in the OS credential store");
                     let mut trusted = false;
                     if let Some((origin, der)) = &self.untrusted {
-                        ui.label(format!("Untrusted certificate, SHA-256 fingerprint {}", crate::pin::fingerprint(der)));
-                        if ui.button("Trust this appliance").on_hover_text("Compare the fingerprint with the appliance before trusting it").clicked() {
+                        // A pin already on disk means the appliance now presents a different certificate.
+                        let changed = crate::profile::pin_file(origin).is_some_and(|p| p.exists());
+                        if changed {
+                            ui.colored_label(ui.visuals().warn_fg_color, "The appliance certificate changed. Only trust it if you renewed the certificate.");
+                        }
+                        ui.label(format!("{} certificate, SHA-256 fingerprint {}", if changed { "New" } else { "Untrusted" }, crate::pin::fingerprint(der)));
+                        if ui.button(if changed { "Replace trusted certificate" } else { "Trust this appliance" }).on_hover_text("Compare the fingerprint with the appliance before trusting it").clicked() {
                             let saved = crate::profile::pin_file(origin).ok_or_else(|| "No application data directory".to_owned()).and_then(|path| {
                                 std::fs::create_dir_all(path.parent().unwrap()).and_then(|()| std::fs::write(&path, der)).map_err(|e| format!("Could not save certificate: {e}"))
                             });

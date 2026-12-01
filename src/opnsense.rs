@@ -116,6 +116,7 @@ fn error(e: reqwest::Error) -> String {
 }
 
 impl Session {
+    #[cfg(test)]
     pub fn login(
         address: &str,
         user: &str,
@@ -204,14 +205,17 @@ impl Session {
             jar.add_cookie_str(&format!("{pair}; Path=/; Secure"), &base);
         }
         // A TLS handshake the system trust rejects surfaces as a connect error; if an
-        // unverified probe then succeeds, offer trust on first use instead.
+        // unverified probe then succeeds, offer trust on first use instead. With a pin,
+        // only a certificate that differs from it is offered for replacement.
         let first = |url: Url| -> Result<reqwest::blocking::Response, LoginError> {
             client.get(url).send().map_err(|e| {
                 if e.is_connect()
                     && !e.is_timeout()
                     && ca.is_none()
-                    && pinned.is_none()
                     && let Ok(der) = crate::pin::probe(&base)
+                    && pinned
+                        .as_ref()
+                        .is_none_or(|p| std::fs::read(p).ok().as_ref() != Some(&der))
                 {
                     return LoginError::Untrusted(base.clone(), der);
                 }
