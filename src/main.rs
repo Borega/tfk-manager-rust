@@ -261,7 +261,11 @@ fn main() -> eframe::Result {
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([1120.0, 740.0])
-                .with_min_inner_size([830.0, 570.0]),
+                .with_min_inner_size([830.0, 570.0])
+                .with_icon(
+                    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+                        .expect("bundled icon is a valid PNG"),
+                ),
             ..Default::default()
         },
         Box::new(|cc| {
