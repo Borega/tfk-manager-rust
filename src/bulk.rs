@@ -379,38 +379,36 @@ impl Batch {
         mut report: impl FnMut(String),
     ) {
         if let Err(e) = self.validate(current) {
-            report(format!("Precheck stopped batch: {e}"));
+            report(trf("Precheck stopped batch: {}", &[&e]));
             return;
         }
         let mut state = Reservations::new(current);
 
         for (i, op) in self.operations.iter().enumerate() {
             if cancel.load(Ordering::Acquire) {
-                report(format!(
+                report(trf(
                     "Cancelled before item {} of {}.",
-                    i + 1,
-                    self.operations.len()
+                    &[&(i + 1), &self.operations.len()],
                 ));
                 break;
             }
             if let Err(e) = state.check(op) {
-                report(format!("Skipped · {}: {e}", op.description()));
+                report(trf("Skipped · {}: {}", &[&op.description(), &e]));
                 continue;
             }
             let change = op.change(self.network);
             match send(&change) {
                 Ok(()) => {
                     state.record(op);
-                    report(format!("OK · {}", change.description));
+                    report(trf("OK · {}", &[&change.description]));
                 }
                 Err(crate::opnsense::WriteFailure::Rejected(e)) => {
-                    report(format!("Rejected · {}: {e}", change.description))
+                    report(trf("Rejected · {}: {}", &[&change.description, &e]))
                 }
                 Err(crate::opnsense::WriteFailure::Uncertain(e)) => {
-                    report(format!(
-                        "Unconfirmed · {}: {e}. {} remaining operations skipped.",
-                        change.description,
-                        self.operations.len() - i - 1
+                    report(trf(
+                        "Unconfirmed · {}: {}. {} remaining operations skipped.",
+                        &[&change.description, &e, &(self.operations.len() - i - 1)],
                     ));
                     break;
                 }

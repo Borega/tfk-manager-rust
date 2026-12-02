@@ -249,7 +249,14 @@ impl Pools {
             if ui.button(crate::i18n::tr("Export usage history…")).clicked()
                 && let Some(path) = rfd::FileDialog::new().set_file_name("usage-history.csv").save_file()
             {
-                self.message = match crate::profile::own_path(LOG).map(|src| std::fs::copy(src, path)) {
+                let copy = |src| -> std::io::Result<()> {
+                    let mut text = std::fs::read(src)?;
+                    if !text.starts_with("\u{FEFF}".as_bytes()) {
+                        text.splice(0..0, "\u{FEFF}".bytes());
+                    }
+                    std::fs::write(path, text)
+                };
+                self.message = match crate::profile::own_path(LOG).map(copy) {
                     Some(Ok(_)) => crate::i18n::tr("Exported usage history.").into(),
                     Some(Err(e)) => e.to_string(),
                     None => crate::i18n::tr("No usage recorded yet.").into(),

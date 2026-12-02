@@ -393,3 +393,9 @@ Invalid source VLAN.	Ungültiges Quell-VLAN.
 Unresolved host	Host nicht auflösbar
 The appliance sent no certificate.	Die Firewall hat kein Zertifikat gesendet.
 Saved OPNsense password unavailable in the OS credential store.	Gespeichertes OPNsense-Passwort im Anmeldeinformationsspeicher nicht verfügbar.
+Precheck stopped batch: {}	Vorprüfung hat den Stapel gestoppt: {}
+Cancelled before item {} of {}.	Vor Eintrag {} von {} abgebrochen.
+Skipped · {}: {}	Übersprungen · {}: {}
+OK · {}	OK · {}
+Rejected · {}: {}	Abgelehnt · {}: {}
+Unconfirmed · {}: {}. {} remaining operations skipped.	Unbestätigt · {}: {}. {} verbleibende Vorgänge übersprungen.
