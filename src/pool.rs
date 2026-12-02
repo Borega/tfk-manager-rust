@@ -101,6 +101,8 @@ pub struct Pools {
     logged: [Option<Usage>; VLANS.len()],
     edit: [(String, String); VLANS.len()],
     pub message: String,
+    /// Demo mode keeps everything in memory.
+    pub demo: bool,
 }
 
 impl Pools {
@@ -126,6 +128,9 @@ impl Pools {
         p
     }
     fn save(&self) -> Result<(), String> {
+        if self.demo {
+            return Ok(());
+        }
         let rows: Vec<_> = self
             .pools
             .iter()
@@ -157,7 +162,7 @@ impl Pools {
                 ));
             }
         }
-        if !lines.is_empty() {
+        if !lines.is_empty() && !self.demo {
             if self.since.is_empty() {
                 self.since.clone_from(&now);
                 changed = true;

@@ -45,6 +45,10 @@ impl Setup {
     pub fn restart(&mut self) {
         *self = Self { open: true, ..Self::default() };
     }
+    /// Demo mode: open straight at the address ranges step.
+    pub fn demo_ranges(&mut self) {
+        *self = Self { open: true, step: 2, ..Self::default() };
+    }
 
     fn detect(&mut self, ctx: &egui::Context, session: crate::opnsense::Session) {
         let (tx, rx) = std::sync::mpsc::channel();

@@ -66,7 +66,7 @@ pub struct Appliance {
     pub(crate) api_account: [String; 3],
     lease_failures: u32,
     lease_delay: std::time::Duration,
-    lease_success: Option<std::time::Instant>,
+    pub(crate) lease_success: Option<std::time::Instant>,
     pub(crate) certificate: Option<PathBuf>,
     pub(crate) untrusted: Option<(reqwest::Url, Vec<u8>)>,
     pub(crate) session: Option<Backend>,

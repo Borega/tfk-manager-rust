@@ -6,6 +6,7 @@ mod appliance;
 mod backend;
 mod bulk;
 mod conversion;
+mod demo;
 mod firewall;
 mod i18n;
 mod inventory;
@@ -181,10 +182,18 @@ impl eframe::App for Desktop {
         self.appliance.poll(&mut self.workspace);
         if self.startup {
             self.startup = false;
-            i18n::load();
-            self.update.check_on_startup(ui.ctx().clone());
-            self.appliance.restore(ui.ctx().clone());
-            self.setup = setup::Setup::load(&self.appliance);
+            if let Some(mode) = demo::mode() {
+                // Demo: no profile, no update check, no firewall.
+                demo::load(&mut self.appliance, &mut self.workspace);
+                if mode == "setup" {
+                    self.setup.demo_ranges();
+                }
+            } else {
+                i18n::load();
+                self.update.check_on_startup(ui.ctx().clone());
+                self.appliance.restore(ui.ctx().clone());
+                self.setup = setup::Setup::load(&self.appliance);
+            }
         }
         if std::mem::take(&mut self.appliance.open_setup) {
             self.setup.restart();

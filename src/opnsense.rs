@@ -309,6 +309,26 @@ impl Session {
             expired: Arc::default(),
         })
     }
+    /// A session that never signed in, for demo mode. Use an unresolvable host (`.example`).
+    pub fn offline(base: Url) -> Self {
+        Self {
+            base,
+            live: Arc::new(Mutex::new(Live {
+                client: Client::new(),
+                csrf: None,
+                stream_client: reqwest::Client::new(),
+                generation: 0,
+            })),
+            credentials: Arc::new(Mutex::new(Credentials {
+                address: String::new(),
+                user: String::new(),
+                password: String::new(),
+                ca: None,
+                cookies: String::new(),
+            })),
+            expired: Arc::default(),
+        }
+    }
     fn generation(&self) -> u64 {
         self.live.lock().unwrap().generation
     }

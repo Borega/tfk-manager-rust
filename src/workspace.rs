@@ -125,7 +125,7 @@ impl Workspace {
         }
     }
 
-    fn import(&mut self, incoming: bool, label: String, text: &str) -> Result<(), String> {
+    pub(crate) fn import(&mut self, incoming: bool, label: String, text: &str) -> Result<(), String> {
         let (rows, ignored) = parse(text)?;
         self.ignored[self.network][usize::from(!incoming)] = ignored;
         self.acknowledged[self.network] = false;
