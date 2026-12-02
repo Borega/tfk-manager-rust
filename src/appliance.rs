@@ -781,7 +781,9 @@ impl Appliance {
             .id_salt("dynamic-columns")
             .show(ui, |ui| {
                 ui.set_min_width(1050.0);
+                // The page scrolls as a whole; a nested table scroll would trap the wheel.
                 style::table(ui)
+                    .vscroll(false)
                     .column(Column::exact(86.0))
                     .column(Column::initial(100.0))
                     .column(Column::remainder().at_least(140.0).clip(true))

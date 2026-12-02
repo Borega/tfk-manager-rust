@@ -235,7 +235,9 @@ impl eframe::App for Desktop {
                     }
                 }
                 Page::Leases => self.workspace.show(ui, &mut self.appliance),
-                Page::Appliance => self.appliance.show(ui),
+                Page::Appliance => {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.appliance.show(ui));
+                }
                 Page::Firewall => self.firewall.show(ui, self.appliance.session(), false),
                 Page::Services => self.services.show(ui, self.appliance.session()),
                 Page::SystemLog => self.syslog.show(ui, self.appliance.session()),
