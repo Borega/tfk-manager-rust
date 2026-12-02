@@ -89,6 +89,9 @@ pub fn usage(range: (Ipv4Addr, Ipv4Addr), statics: &[Lease], dynamic: &[&Dynamic
     }
 }
 
+/// Grünes Netz and BYOD need a range for usage statistics; Peripherie is optional.
+pub const REQUIRED: usize = 2;
+
 #[derive(Default)]
 pub struct Pools {
     pub pools: [Pool; VLANS.len()],
@@ -166,6 +169,31 @@ impl Pools {
         if changed && let Err(e) = self.save() {
             self.message = e;
         }
+    }
+    pub fn missing_required(&self) -> bool {
+        self.pools[..REQUIRED]
+            .iter()
+            .any(|p| parse_range(&p.start, &p.end).is_none())
+    }
+    pub fn set_edit(&mut self, i: usize, start: String, end: String) {
+        self.edit[i] = (start, end);
+    }
+    pub fn ranges_form(&mut self, ui: &mut Ui) {
+        style::form_grid("pool-ranges").show(ui, |ui| {
+            for (i, vlan) in VLANS.iter().enumerate() {
+                ui.label(if i < REQUIRED {
+                    format!("{} *", vlan.label)
+                } else {
+                    vlan.label.to_owned()
+                });
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.edit[i].0).desired_width(120.0).hint_text("10.0.0.10"));
+                    ui.label("–");
+                    ui.add(egui::TextEdit::singleline(&mut self.edit[i].1).desired_width(120.0).hint_text("10.0.0.250"));
+                });
+                ui.end_row();
+            }
+        });
     }
     pub fn clear(&mut self) {
         self.usage = Default::default();
@@ -266,31 +294,23 @@ impl Pools {
         egui::CollapsingHeader::new(crate::i18n::tr("Address ranges"))
             .id_salt("pool-ranges")
             .show(ui, |ui| {
-                style::form_grid("pool-ranges").show(ui, |ui| {
-                    for (i, vlan) in VLANS.iter().enumerate() {
-                        ui.label(vlan.label);
-                        ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut self.edit[i].0).desired_width(120.0).hint_text("10.0.0.10"));
-                            ui.label("–");
-                            ui.add(egui::TextEdit::singleline(&mut self.edit[i].1).desired_width(120.0).hint_text("10.0.0.250"));
-                        });
-                        ui.end_row();
-                    }
-                });
+                self.ranges_form(ui);
                 if ui.button(crate::i18n::tr("Save ranges")).clicked() {
                     self.save_ranges();
                 }
+                ui.label(RichText::new(crate::i18n::tr("* needed for usage statistics")).small().color(style::MUTED));
             });
         if !self.message.is_empty() {
             ui.label(&self.message);
         }
     }
-    fn save_ranges(&mut self) {
+    /// Validate and store the edited ranges; returns whether they were saved.
+    pub fn save_ranges(&mut self) -> bool {
         for (i, (start, end)) in self.edit.iter().enumerate() {
             let (start, end) = (start.trim(), end.trim());
             if !(start.is_empty() && end.is_empty()) && parse_range(start, end).is_none() {
                 self.message = crate::i18n::trf("Check the IPv4 range for {}.", &[&VLANS[i].label]);
-                return;
+                return false;
             }
         }
         for (pool, (start, end)) in self.pools.iter_mut().zip(&self.edit) {
@@ -301,10 +321,16 @@ impl Pools {
             }
         }
         self.logged = Default::default();
-        self.message = self
-            .save()
-            .err()
-            .unwrap_or_else(|| crate::i18n::tr("Ranges saved. Refresh leases to update usage.").into());
+        match self.save() {
+            Ok(()) => {
+                self.message = crate::i18n::tr("Ranges saved. Refresh leases to update usage.").into();
+                true
+            }
+            Err(e) => {
+                self.message = e;
+                false
+            }
+        }
     }
 }
 

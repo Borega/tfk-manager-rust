@@ -51,6 +51,7 @@ pub struct Appliance {
     pub(crate) active_address: String,
     pub(crate) active_user: String,
     pub open_settings: bool,
+    pub open_setup: bool,
     pub session_changed: bool,
     pub(crate) address: String,
     pub(crate) user: String,
@@ -120,13 +121,7 @@ impl Appliance {
         let elapsed = self.last_update.map(|t| t.elapsed()).unwrap_or_default();
         if elapsed >= interval {
             self.last_update = Some(std::time::Instant::now());
-            self.run(ctx.clone(), tr("Refreshing live leases…"), move || {
-                Ok(Self::refresh_after(
-                    &s,
-                    tr("Refreshed live leases.").into(),
-                    false,
-                ))
-            });
+            self.refresh_all(ctx.clone(), s);
         } else {
             ctx.request_repaint_after(interval - elapsed);
         }
@@ -596,6 +591,16 @@ impl Appliance {
                 ))
             });
         }
+    }
+    /// Reload static and dynamic leases together, which also updates pool usage.
+    pub fn refresh_all(&mut self, ctx: egui::Context, session: Backend) {
+        self.run(ctx, tr("Refreshing live leases…"), move || {
+            Ok(Self::refresh_after(
+                &session,
+                tr("Refreshed live leases.").into(),
+                false,
+            ))
+        });
     }
     /// Reload static reservations; both lease pages call this.
     pub fn refresh_static(&mut self, ctx: egui::Context) {

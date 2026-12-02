@@ -399,3 +399,27 @@ Skipped · {}: {}	Übersprungen · {}: {}
 OK · {}	OK · {}
 Rejected · {}: {}	Abgelehnt · {}: {}
 Unconfirmed · {}: {}. {} remaining operations skipped.	Unbestätigt · {}: {}. {} verbleibende Vorgänge übersprungen.
+No DHCP range found on the appliance page.	Kein DHCP-Bereich auf der Firewall-Seite gefunden.
+* needed for usage statistics	* für die Auslastungsstatistik erforderlich
+Run setup wizard again	Einrichtungsassistent erneut starten
+Detection stopped.	Erkennung abgebrochen.
+{}: found {} – {}	{}: gefunden {} – {}
+{}: not detected ({})	{}: nicht erkannt ({})
+Setup	Einrichtung
+Step {} of {}	Schritt {} von {}
+Welcome	Willkommen
+This wizard connects TFK Manager to your OPNsense firewall and sets the address ranges used for the usage statistics.	Dieser Assistent verbindet TFK Manager mit Ihrer OPNsense-Firewall und legt die Adressbereiche für die Auslastungsstatistik fest.
+Next	Weiter
+Sign in with the firewall address and the account you use for the OPNsense web interface. A school server with delegated access also works.	Mit der Firewall-Adresse und dem Konto anmelden, das Sie für die OPNsense-Weboberfläche verwenden. Ein Schulserver mit delegiertem Zugriff funktioniert ebenfalls.
+Back	Zurück
+Connected	Verbunden
+Continue without connection	Ohne Verbindung fortfahren
+Enter the DHCP range (first and last address) of each network. Grünes Netz and BYOD are required: the usage statistics compare their used addresses with these ranges.	DHCP-Bereich (erste und letzte Adresse) jedes Netzes eintragen. Grünes Netz und BYOD sind erforderlich: Die Auslastungsstatistik vergleicht die belegten Adressen mit diesen Bereichen.
+Detect from appliance	Von der Firewall erkennen
+Check detected values against OPNsense (Services → DHCPv4) before continuing.	Erkannte Werte vor dem Fortfahren mit OPNsense vergleichen (Dienste → DHCPv4).
+Save and continue	Speichern und weiter
+Enter ranges for Grünes Netz and BYOD.	Bereiche für Grünes Netz und BYOD eintragen.
+Ready	Fertig
+Usage for Grünes Netz and BYOD appears at the top of Live leases and in the status bar. Every change is recorded and can be exported as evidence.	Die Auslastung von Grünes Netz und BYOD erscheint oben unter Aktuelle Leases und in der Statusleiste. Jede Änderung wird aufgezeichnet und kann als Nachweis exportiert werden.
+Peaks are only recorded while the app is open and refreshing.	Höchststände werden nur aufgezeichnet, solange die App geöffnet ist und aktualisiert.
+Finish	Abschließen

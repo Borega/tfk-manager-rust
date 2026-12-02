@@ -2,9 +2,13 @@
 
 A native Rust desktop client for OPNsense lease management on Windows and macOS. Run `cargo run --release --locked` from a checkout. Users can run the release executable without installing Python, Node or Rust.
 
+## First start
+
+A setup wizard opens until it has been finished and both Grünes Netz and BYOD have an address range. It asks for the language, signs in (same form as Settings), then asks for the DHCP range of each network; **Detect from appliance** tries to read the ranges from the OPNsense DHCP page on a direct connection, and the values should be checked before continuing. Peripherie is optional. **Settings → Run setup wizard again** reopens it.
+
 ## Connect
 
-On startup the app loads its remembered direct connection, or the original TFK Manager profile and OPNsense OS keyring entry. A successful sign-in reads both static VLANs and the current dynamic leases. Open **Settings → Connection** in the sidebar to enter or change connection details. New installations without a saved profile open Settings automatically. Direct mode supports a username and password or an existing session cookie. **Remember this connection** saves the direct password in the OS credential store. Settings files contain the origin, account name and optional certificate path. Session cookies stay in memory.
+On startup the app loads its remembered direct connection, or the original TFK Manager profile and OPNsense OS keyring entry. A successful sign-in reads both static VLANs and the current dynamic leases. Open **Settings → Connection** in the sidebar to enter or change connection details. Direct mode supports a username and password or an existing session cookie. **Remember this connection** saves the direct password in the OS credential store. Settings files contain the origin, account name and optional certificate path. Session cookies stay in memory.
 
 The appliance address defaults to port 81 when none is given. System trust is the default. If the appliance uses a self-signed certificate, Settings shows its SHA-256 fingerprint; **Trust this appliance** pins that exact certificate for the origin. A later certificate change is refused until you confirm the new fingerprint with **Replace trusted certificate**; **Forget trusted certificate** removes the pin. For a private CA, select its PEM certificate. Expired GUI sessions sign in again automatically for reads; writes are never resent. **Discover API account** retrieves API credentials using the authenticated GUI session and stores them in the OS credential store.
 

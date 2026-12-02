@@ -654,6 +654,16 @@ pub struct Dynamic {
     pub status: String,
     pub online: bool,
 }
+/// `range_from`/`range_to` inputs of `services_dhcp.php`; only valid IPv4 values count.
+pub(crate) fn parse_dhcp_range(html: &str) -> Option<(String, String)> {
+    let doc = Html::parse_document(html);
+    let value = |name: &str| {
+        let selector = Selector::parse(&format!("input[name={name}]")).ok()?;
+        let v = doc.select(&selector).next()?.attr("value")?.trim();
+        v.parse::<std::net::Ipv4Addr>().is_ok().then(|| v.to_owned())
+    };
+    Some((value("range_from")?, value("range_to")?))
+}
 pub(crate) fn parse_dynamic(payload: &Value) -> Result<Vec<Dynamic>, String> {
     let rows = payload
         .get("rows")
@@ -731,6 +741,17 @@ impl Session {
             .json()
             .map_err(|_| "Unexpected appliance response. Check account permissions.".into())
     }
+    /// Read an interface's ISC DHCP pool from the legacy GUI page (best effort).
+    pub fn dhcp_range(&self, iface: &str) -> Result<(String, String), String> {
+        let html = self
+            .request(reqwest::Method::GET, &format!("/services_dhcp.php?if={iface}"))
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(error)?
+            .text()
+            .map_err(error)?;
+        parse_dhcp_range(&html).ok_or_else(|| tr("No DHCP range found on the appliance page.").into())
+    }
     pub fn services(&self) -> Result<Value, String> {
         self.read_json(reqwest::Method::GET, "/api/core/service/search", None)
     }
@@ -769,6 +790,17 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_dhcp_pool_from_gui_page() {
+        let html = r#"<form><input type="text" name="range_from" id="range_from" value="10.7.0.10">
+            <input name="range_to" value=" 10.7.2.250 "></form>"#;
+        assert_eq!(
+            super::parse_dhcp_range(html),
+            Some(("10.7.0.10".into(), "10.7.2.250".into()))
+        );
+        assert_eq!(super::parse_dhcp_range(r#"<input name="range_from" value="">"#), None);
+        assert_eq!(super::parse_dhcp_range("<html>login</html>"), None);
+    }
     use super::*;
     use std::{
         io::{BufRead, BufReader, Read, Write},

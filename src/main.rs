@@ -15,6 +15,7 @@ mod pool;
 mod profile;
 mod services;
 mod settings;
+mod setup;
 mod style;
 mod syslog;
 mod update;
@@ -49,6 +50,7 @@ struct Desktop {
     syslog: syslog::SystemLog,
     startup: bool,
     update: update::Update,
+    setup: setup::Setup,
 }
 
 impl Default for Desktop {
@@ -62,6 +64,7 @@ impl Default for Desktop {
             syslog: Default::default(),
             startup: true,
             update: Default::default(),
+            setup: Default::default(),
         }
     }
 }
@@ -155,7 +158,7 @@ impl Desktop {
             let active = self.page == page;
             let button = egui::Button::selectable(active, tr(name))
                 .min_size(egui::vec2(ui.available_width(), 34.0));
-            let response = ui.add_enabled(!self.update.installing(), button);
+            let response = ui.add_enabled(!self.update.installing() && !self.setup.open, button);
             if active {
                 // Accent bar marks the current page beyond colour alone.
                 let r = response.rect;
@@ -181,6 +184,10 @@ impl eframe::App for Desktop {
             i18n::load();
             self.update.check_on_startup(ui.ctx().clone());
             self.appliance.restore(ui.ctx().clone());
+            self.setup = setup::Setup::load(&self.appliance);
+        }
+        if std::mem::take(&mut self.appliance.open_setup) {
+            self.setup.restart();
         }
         if std::mem::take(&mut self.appliance.open_settings) {
             self.page = Page::Settings;
@@ -213,6 +220,11 @@ impl eframe::App for Desktop {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(style::BG).inner_margin(24))
             .show(ui, |ui| match self.page {
+                _ if self.setup.open => {
+                    if self.setup.show(ui, &mut self.appliance, self.update.installing()) {
+                        self.page = Page::Appliance;
+                    }
+                }
                 Page::Leases => self.workspace.show(ui, &mut self.appliance),
                 Page::Appliance => self.appliance.show(ui),
                 Page::Firewall => self.firewall.show(ui, self.appliance.session(), false),
