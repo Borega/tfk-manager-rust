@@ -14,7 +14,7 @@ const INSTALLER: &str = if cfg!(windows) {
 fn release_base() -> String {
     format!(
         "https://github.com/{}/releases/latest/download",
-        option_env!("TFK_RELEASE_REPO").unwrap_or("Borega/tfk-manager")
+        option_env!("TFK_RELEASE_REPO").unwrap_or("Borega/tfk-manager-rust")
     )
 }
 fn fetch(file: &str, limit: u64) -> Result<Vec<u8>, String> {

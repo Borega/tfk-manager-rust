@@ -38,4 +38,6 @@ Windows direct reads, delegated reads and a disposable direct create/read/delete
 
 The Windows installer is built with NSIS. The macOS packaging script combines Intel and Apple Silicon binaries into one application and produces a package installer. The app checks for updates at startup and in Settings. It verifies the release manifest against the original publisher's public key and verifies the installer digest before opening it.
 
-The release workflow stages a draft for a version tag matching Cargo.toml. It requires the existing updater signing secrets and generates manifests for native and legacy clients. Legacy clients check the original repository's latest release. Distribution requires publication on that feed. Platform signing and notarization require the publisher's platform credentials.
+Build a new version locally with `./scripts/release-local.ps1 patch|minor|major` (tests, clippy, version bump, exe, installer, commit; never pushes). Pushing a tag `vX.Y.Z` that matches Cargo.toml makes the release workflow stage a draft release in this repository (`Borega/tfk-manager-rust`), which the app's updater reads once published. It requires the updater signing secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Platform signing and notarization require the publisher's platform credentials.
+
+The original Tauri/Python TFK Manager stays at `Borega/tfk-manager` and keeps its own releases; its users are not moved to this client. The delegated server mode connects to that project's server.
