@@ -6,6 +6,8 @@ use crate::{
 use eframe::egui;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 #[derive(Clone, Debug)]
 pub enum Operation {
@@ -30,16 +32,11 @@ impl Operation {
     fn description(&self) -> String {
         let row = self.lease();
         match self {
-            Self::Update { old, .. } => format!(
+            Self::Update { old, .. } => trf(
                 "Update {} {} {} → {} {} {}",
-                old.label(),
-                old.ip,
-                old.mac,
-                row.label(),
-                row.ip,
-                row.mac
+                &[&old.label(), &old.ip, &old.mac, &row.label(), &row.ip, &row.mac],
             ),
-            _ => format!("{} {} · {} · {}", self.verb(), row.label(), row.ip, row.mac),
+            _ => format!("{} {} · {} · {}", tr(self.verb()), row.label(), row.ip, row.mac),
         }
     }
     fn change(&self, network: usize) -> Change {
@@ -164,7 +161,7 @@ impl Review {
     pub fn show(&mut self, ctx: &egui::Context, live: Option<&str>) -> Option<Decision> {
         let mut decision = None;
         let mut open = true;
-        let title = format!("Review static changes · {}", VLANS[self.network].label);
+        let title = trf("Review static changes · {}", &[&VLANS[self.network].label]);
         egui::Window::new(title)
             .open(&mut open)
             .collapsible(false)
@@ -176,9 +173,9 @@ impl Review {
                         let count = self.choices.iter().filter(group).count();
                         let all =
                             count > 0 && self.choices.iter().filter(group).all(|c| c.selected);
-                        let action = if all { "Clear" } else { "Select all" };
+                        let action = if all { "Clear: {}" } else { "Select all: {}" };
                         if ui
-                            .add_enabled(count > 0, egui::Button::new(format!("{action} {verb}")))
+                            .add_enabled(count > 0, egui::Button::new(trf(action, &[&tr(verb)])))
                             .clicked()
                         {
                             for choice in &mut self.choices {
@@ -205,11 +202,9 @@ impl Review {
                             for row in &choice.blockers {
                                 ui.colored_label(
                                     crate::style::DANGER,
-                                    format!(
+                                    trf(
                                         "Selecting this update also deletes {} · {} · {}",
-                                        row.label(),
-                                        row.ip,
-                                        row.mac
+                                        &[&row.label(), &row.ip, &row.mac],
                                     ),
                                 );
                             }
@@ -220,18 +215,17 @@ impl Review {
                     self.confirmed = false;
                 }
                 ui.add_enabled_ui(live.is_some(), |ui| {
-                    if ui.checkbox(&mut self.dry_run, "Dry run").changed() {
+                    if ui.checkbox(&mut self.dry_run, tr("Dry run")).changed() {
                         self.confirmed = false;
                         self.message.clear();
                     }
                 });
                 if !self.dry_run {
-                    ui.label(format!(
+                    ui.label(trf(
                         "Destination: {} · {}",
-                        live.unwrap_or_default(),
-                        VLANS[self.network].label
+                        &[&live.unwrap_or_default(), &VLANS[self.network].label],
                     ));
-                    ui.checkbox(&mut self.confirmed, "I confirm the selected changes");
+                    ui.checkbox(&mut self.confirmed, tr("I confirm the selected changes"));
                 }
                 if !self.message.is_empty() {
                     crate::style::error_banner(ui, &self.message);
@@ -239,9 +233,9 @@ impl Review {
                 let ready =
                     self.choices.iter().any(|c| c.selected) && (self.dry_run || self.confirmed);
                 let label = if self.dry_run {
-                    "Run preview"
+                    tr("Run preview")
                 } else {
-                    "Apply selected changes"
+                    tr("Apply selected changes")
                 };
                 // A live apply writes to the firewall, so it gets the destructive style.
                 let button = if self.dry_run {
@@ -257,12 +251,14 @@ impl Review {
                             let lines = batch
                                 .operations
                                 .iter()
-                                .map(|op| format!("Dry run · {}", op.description()))
+                                .map(|op| trf("Dry run · {}", &[&op.description()]))
                                 .collect::<Vec<_>>();
                             decision = Some(Decision::Preview(format!(
-                                "{} · {} planned changes\n{}",
-                                VLANS[self.network].label,
-                                lines.len(),
+                                "{}\n{}",
+                                trf(
+                                    "{} · {} planned changes",
+                                    &[&VLANS[self.network].label, &lines.len()],
+                                ),
                                 lines.join("\n")
                             )));
                         }
@@ -318,15 +314,14 @@ impl Reservations {
         };
         if let Some(old) = old {
             if !self.rows.contains(old) {
-                return Err(format!(
+                return Err(trf(
                     "Reservation changed: {} · {}. Refresh and review again.",
-                    old.label(),
-                    old.ip
+                    &[&old.label(), &old.ip],
                 ));
             }
             let mac = Self::keys(old)[1].clone();
             if self.keys.get(&mac) != Some(&1) {
-                return Err(format!("Multiple reservations use {}.", old.mac));
+                return Err(trf("Multiple reservations use {}.", &[&old.mac]));
             }
         }
         if matches!(op, Operation::Delete(_)) {
@@ -336,9 +331,9 @@ impl Reservations {
         for key in Self::keys(op.lease()) {
             let own = usize::from(previous.as_ref().is_some_and(|keys| keys.contains(&key)));
             if self.keys.get(&key).copied().unwrap_or_default() > own {
-                return Err(format!(
-                    "{} conflicts with existing {key}.",
-                    op.lease().name
+                return Err(trf(
+                    "{} conflicts with existing {}.",
+                    &[&op.lease().name, &key],
                 ));
             }
         }

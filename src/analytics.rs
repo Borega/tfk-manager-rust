@@ -2,31 +2,33 @@ use crate::appliance::{Appliance, Reply};
 use crate::backend::Backend;
 use crate::style::{self, card};
 use eframe::egui::{self, RichText, Ui};
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 impl Appliance {
     pub fn history_ui(&mut self, ui: &mut Ui) {
         style::page_header(
             ui,
-            "Run history",
-            "Recorded lease changes and batch results.",
+            tr("Run history"),
+            tr("Recorded lease changes and batch results."),
         );
-        if ui.button("Reload history").clicked() {
+        if ui.button(tr("Reload history")).clicked() {
             self.history = None;
         }
         let rows = self.history.get_or_insert_with(crate::profile::history);
         if rows.is_empty() {
-            style::empty_state(ui, "No recorded runs.");
+            style::empty_state(ui, tr("No recorded runs."));
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (i, (date, text)) in rows.iter().enumerate() {
                 egui::CollapsingHeader::new(date).id_salt(i).show(ui, |ui| {
-                    if ui.button("Export run log…").clicked()
+                    if ui.button(tr("Export run log…")).clicked()
                         && let Some(path) = rfd::FileDialog::new()
                             .set_file_name("run-log.txt")
                             .save_file()
                         && let Err(error) = std::fs::write(path, format!("{date}\n{text}\n"))
                     {
-                        self.message = format!("Could not export log: {error}");
+                        self.message = trf("Could not export log: {}", &[&error]);
                     }
                     ui.label(text);
                 });
@@ -36,8 +38,8 @@ impl Appliance {
     pub fn analytics_ui(&mut self, ui: &mut Ui, firewall: &crate::firewall::Firewall) {
         style::page_header(
             ui,
-            "Network activity",
-            "Lease and firewall analysis per segment and device.",
+            tr("Network activity"),
+            tr("Lease and firewall analysis per segment and device."),
         );
         card(ui, |ui| {
             crate::analysis::show(ui, self.snapshot.as_ref(), &self.dynamic, firewall)
@@ -46,14 +48,14 @@ impl Appliance {
         let Some(Backend::Delegated(p)) = self.session.clone() else {
             return;
         };
-        style::section(ui, "Server analysis");
+        style::section(ui, tr("Server analysis"));
         let mut now = false;
         ui.horizontal(|ui| {
             for (i, label) in ["1 hour", "6 hours", "24 hours", "7 days", "30 days"]
                 .iter()
                 .enumerate()
             {
-                if ui.selectable_value(&mut self.window, i, *label).changed() {
+                if ui.selectable_value(&mut self.window, i, tr(label)).changed() {
                     self.analytics = None;
                     self.dashboard_due = None;
                 }
@@ -61,7 +63,7 @@ impl Appliance {
             now = ui
                 .add_enabled(
                     self.pending.is_none(),
-                    egui::Button::new("Refresh dashboard"),
+                    egui::Button::new(tr("Refresh dashboard")),
                 )
                 .clicked();
         });
@@ -72,7 +74,7 @@ impl Appliance {
                     .is_none_or(|t| t <= std::time::Instant::now()))
         {
             let hours = [1, 6, 24, 168, 720][self.window];
-            self.run(ui.ctx().clone(), "Loading server analysis…", move || {
+            self.run(ui.ctx().clone(), tr("Loading server analysis…"), move || {
                 Ok(match p.analysis(hours) {
                     Ok(result) => Reply::Analysis(Box::new(result)),
                     Err(e) => Reply::AnalysisFallback(e),
@@ -106,10 +108,10 @@ impl Appliance {
                     ],
                 ),
             ] {
-                ui.collapsing(heading, |ui| {
+                ui.collapsing(tr(heading), |ui| {
                     if let Some(items) = data["items"].as_array() {
                         if items.is_empty() {
-                            ui.label("No records in this time window.");
+                            ui.label(tr("No records in this time window."));
                         }
                         egui::ScrollArea::vertical()
                             .id_salt(heading)
@@ -127,11 +129,13 @@ impl Appliance {
                 });
             }
             let w = &dashboard["window"];
-            ui.label(format!(
+            ui.label(trf(
                 "{} events · {} — {}",
-                w["eventCount"],
-                w["startAt"].as_str().unwrap_or(""),
-                w["endAt"].as_str().unwrap_or("")
+                &[
+                    &w["eventCount"],
+                    &w["startAt"].as_str().unwrap_or(""),
+                    &w["endAt"].as_str().unwrap_or(""),
+                ],
             ));
             if let Some(sources) = health["data"]["sources"].as_array() {
                 ui.horizontal_wrapped(|ui| {

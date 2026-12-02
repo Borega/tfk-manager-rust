@@ -6,6 +6,8 @@ use egui_extras::Column;
 use serde_json::{Value, json};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 /// Logs known readable by the GUI account first, then names other setups may have.
 const LOGS: [&str; 28] = [
@@ -96,7 +98,7 @@ fn classify(reply: Result<Value, String>) -> Access {
     match reply {
         Err(e) => Access::Unreadable(e),
         Ok(v) => match v["rows"].as_array() {
-            None => Access::Unreadable("Response has no log rows.".into()),
+            None => Access::Unreadable(tr("Response has no log rows.").into()),
             Some(rows) if rows.is_empty() => Access::Empty,
             Some(_) => Access::Readable,
         },
@@ -111,7 +113,7 @@ pub(crate) fn parse(v: &Value) -> Result<(Vec<Entry>, Option<u64>), String> {
     };
     let rows = v["rows"]
         .as_array()
-        .ok_or("Log not readable on this appliance.")?
+        .ok_or(tr("Log not readable on this appliance."))?
         .iter()
         .map(|r| Entry {
             cells: [
@@ -194,7 +196,7 @@ impl SystemLog {
         let (session, ctx) = (session.clone(), ctx.clone());
         self.page = page;
         self.pending = Some(rx);
-        self.status = "Loading…".into();
+        self.status = tr("Loading…").into();
         std::thread::spawn(move || {
             let _ = tx.send(session.system_log(log, &body).and_then(|v| parse(&v)));
             ctx.request_repaint();
@@ -237,7 +239,7 @@ impl SystemLog {
         let reply = match rx.try_recv() {
             Ok(r) => r,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err("Log task stopped.".into()),
+            Err(_) => Err(tr("Log task stopped.").into()),
         };
         self.pending = None;
         self.loaded_at = Some(Instant::now());
@@ -246,12 +248,11 @@ impl SystemLog {
                 self.rows = rows;
                 self.total = total;
                 self.status = match total {
-                    Some(t) => format!(
-                        "Page {} of {} · {t} entries",
-                        self.page,
-                        page_count(t, self.count)
+                    Some(t) => trf(
+                        "Page {} of {} · {} entries",
+                        &[&self.page, &page_count(t, self.count), &t],
                     ),
-                    None => format!("Page {} · {} entries", self.page, self.rows.len()),
+                    None => trf("Page {} · {} entries", &[&self.page, &self.rows.len()]),
                 };
             }
             Err(e) => self.status = e,
@@ -266,19 +267,19 @@ impl SystemLog {
         };
         let mut order: Vec<usize> = (0..LOGS.len()).collect();
         order.sort_by_key(|&i| rank(&self.access[i]));
-        egui::ComboBox::from_label("Log")
+        egui::ComboBox::from_label(tr("Log"))
             .selected_text(self.log)
             .show_ui(ui, |ui| {
                 for i in order {
                     let (label, reason) = match &self.access[i] {
-                        Some(Access::Empty) => (format!("{} (empty)", LOGS[i]), None),
+                        Some(Access::Empty) => (trf("{} (empty)", &[&LOGS[i]]), None),
                         Some(Access::Unreadable(e)) => (LOGS[i].to_string(), Some(e.as_str())),
                         _ => (LOGS[i].to_string(), None),
                     };
                     let item = egui::Button::selectable(self.log == LOGS[i], label);
                     let response = ui.add_enabled(reason.is_none(), item);
                     if let Some(reason) = reason {
-                        response.on_disabled_hover_text(format!("Not readable: {reason}"));
+                        response.on_disabled_hover_text(trf("Not readable: {}", &[&tr(reason)]));
                     } else if response.clicked() {
                         self.log = LOGS[i];
                     }
@@ -286,18 +287,18 @@ impl SystemLog {
             });
     }
     pub fn show(&mut self, ui: &mut egui::Ui, session: Option<&Backend>) {
-        style::page_header(ui, "System log", "Read the OPNsense log files this account can access.");
+        style::page_header(ui, tr("System log"), tr("Read the OPNsense log files this account can access."));
         self.poll();
         let session = match session {
             Some(Backend::Direct(s)) => s,
             Some(_) => {
-                style::empty_state(ui, "System logs require a direct OPNsense connection.");
+                style::empty_state(ui, tr("System logs require a direct OPNsense connection."));
                 return;
             }
             None => {
                 self.rows.clear();
                 self.probed = false;
-                style::empty_state(ui, "Sign in to OPNsense to read logs.");
+                style::empty_state(ui, tr("Sign in to OPNsense to read logs."));
                 return;
             }
         };
@@ -308,20 +309,20 @@ impl SystemLog {
         let scan_all = scans_all(self.log);
         ui.horizontal_wrapped(|ui| {
             self.log_picker(ui);
-            egui::ComboBox::from_label("Severity")
-                .selected_text(SEVERITIES[self.severity])
-                .show_index(ui, &mut self.severity, SEVERITIES.len(), |i| SEVERITIES[i]);
+            egui::ComboBox::from_label(tr("Severity"))
+                .selected_text(tr(SEVERITIES[self.severity]))
+                .show_index(ui, &mut self.severity, SEVERITIES.len(), |i| tr(SEVERITIES[i]));
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(if scan_all {
-                "Filter loaded rows"
+                tr("Filter loaded rows")
             } else {
-                "Search phrase"
+                tr("Search phrase")
             }))
             .on_hover_text(if scan_all {
-                "Searching this log on the appliance times out, so only the loaded page is filtered."
+                tr("Searching this log on the appliance times out, so only the loaded page is filtered.")
             } else {
-                "Searched on the appliance when the log is loaded."
+                tr("Searched on the appliance when the log is loaded.")
             });
-            egui::ComboBox::from_label("Rows")
+            egui::ComboBox::from_label(tr("Rows"))
                 .selected_text(self.count.to_string())
                 .show_ui(ui, |ui| {
                     for n in COUNTS {
@@ -335,38 +336,38 @@ impl SystemLog {
                 self.status.clear();
             }
             let idle = self.pending.is_none();
-            if ui.add_enabled(idle, style::primary_button("Load")).clicked() {
+            if ui.add_enabled(idle, style::primary_button(tr("Load"))).clicked() {
                 self.load(ui.ctx(), session, 1);
             }
             let probing = self.probing.is_some();
             if ui
-                .add_enabled(!probing, egui::Button::new("Check access"))
+                .add_enabled(!probing, egui::Button::new(tr("Check access")))
                 .clicked()
             {
                 self.probe(ui.ctx(), session);
             }
             if probing {
-                ui.label("Checking access…");
+                ui.label(tr("Checking access…"));
             }
         });
         let idle = self.pending.is_none();
         ui.horizontal_wrapped(|ui| {
             let loaded = !self.rows.is_empty() || self.page > 1;
             if ui
-                .add_enabled(idle && self.page > 1, egui::Button::new("◀ Prev"))
+                .add_enabled(idle && self.page > 1, egui::Button::new(tr("◀ Prev")))
                 .clicked()
             {
                 self.load(ui.ctx(), session, self.page - 1);
             }
             let next = loaded && has_next(self.page, self.count, self.total, self.rows.len());
             if ui
-                .add_enabled(idle && next, egui::Button::new("Next ▶"))
+                .add_enabled(idle && next, egui::Button::new(tr("Next ▶")))
                 .clicked()
             {
                 self.load(ui.ctx(), session, self.page + 1);
             }
-            ui.checkbox(&mut self.auto, "Auto-refresh")
-                .on_hover_text("Reloads page 1 every 10 seconds while this page is open.");
+            ui.checkbox(&mut self.auto, tr("Auto-refresh"))
+                .on_hover_text(tr("Reloads page 1 every 10 seconds while this page is open."));
             if !idle {
                 ui.spinner();
             }
@@ -391,14 +392,13 @@ impl SystemLog {
         // The appliance already returns the newest entries first.
         let rows: Vec<&Entry> = self.rows.iter().filter(|e| matches(e, &needle)).collect();
         if scan_all && !needle.is_empty() {
-            ui.label(format!(
+            ui.label(trf(
                 "{} of {} loaded rows match.",
-                rows.len(),
-                self.rows.len()
+                &[&rows.len(), &self.rows.len()],
             ));
         }
         if ui
-            .add_enabled(!rows.is_empty(), egui::Button::new("Export CSV…"))
+            .add_enabled(!rows.is_empty(), egui::Button::new(tr("Export CSV…")))
             .clicked()
             && let Some(path) = rfd::FileDialog::new()
                 .set_file_name(format!("{}-log.csv", self.log))
@@ -408,12 +408,12 @@ impl SystemLog {
                 .map_err(csv::Error::from)
                 .and_then(|f| write_csv(f, &rows))
             {
-                Ok(()) => format!("Exported {} rows.", rows.len()),
-                Err(e) => format!("Could not export log: {e}"),
+                Ok(()) => trf("Exported {} rows.", &[&rows.len()]),
+                Err(e) => trf("Could not export log: {}", &[&e]),
             };
         }
         if rows.is_empty() && idle {
-            style::empty_state(ui, "No log entries loaded.");
+            style::empty_state(ui, tr("No log entries loaded."));
             return;
         }
         egui::ScrollArea::horizontal().show(ui, |ui| {
@@ -424,7 +424,7 @@ impl SystemLog {
                 .column(Column::initial(120.).clip(true))
                 .column(Column::remainder().clip(true))
                 .header(style::HEADER_HEIGHT, |mut row| {
-                    for title in ["Time", "Severity", "Process", "Message"] {
+                    for title in ["Time", tr("Severity"), "Process", "Message"].map(tr) {
                         row.col(|ui| {
                             style::header_text(ui, title);
                         });

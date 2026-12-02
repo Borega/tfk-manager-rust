@@ -174,3 +174,174 @@ Import rows	Zeilen importieren
 Pasted CSV	Eingefügte CSV
 Lease details	Lease-Details
 Matching records in existing export	Passende Einträge im bestehenden Export
+{} events · last {}s ago	{} Ereignisse · zuletzt vor {} s
+{} recent events	{} aktuelle Ereignisse
+Passed	Erlaubt
+Blocked	Blockiert
+Redirected	Umgeleitet
+All	Alle
+Pass	Erlaubt
+Block	Blockiert
+Redirect	Umgeleitet
+Time	Zeit
+Action	Aktion
+Dir	Richtung
+Proto	Protokoll
+Source	Quelle
+Destination	Ziel
+Rule	Regel
+Count	Anzahl
+Connecting…	Verbinde…
+Streaming	Live
+Firewall stream stale	Firewall-Stream veraltet
+Stopped	Gestoppt
+Firewall connection interrupted.	Firewall-Verbindung unterbrochen.
+Firewall event exceeded the supported size.	Firewall-Ereignis überschreitet die unterstützte Größe.
+Firewall stream closed by appliance.	Firewall-Stream von der Firewall geschlossen.
+Missing firewall snapshot	Firewall-Momentaufnahme fehlt
+Stop stream	Stream stoppen
+Start live stream	Live-Stream starten
+Clear log	Log leeren
+Sign in to OPNsense to stream events.	Bei OPNsense anmelden, um Ereignisse zu streamen.
+Firewall activity	Firewall-Aktivität
+Live pass, block and redirect events from OPNsense.	Erlaubte, blockierte und umgeleitete Verbindungen live von OPNsense.
+Search firewall events	Firewall-Ereignisse suchen
+No firewall events yet.	Noch keine Firewall-Ereignisse.
+No events match these filters.	Keine Ereignisse entsprechen diesen Filtern.
+Service {} no longer exists; nothing was sent.	Dienst {} existiert nicht mehr; nichts wurde gesendet.
+Stopping {} is blocked; use Restart instead.	Stoppen von {} ist gesperrt; stattdessen neu starten.
+running	läuft
+stopped	gestoppt
+unknown	unbekannt
+Services require a direct OPNsense connection.	Dienste erfordern eine direkte OPNsense-Verbindung.
+{} services	{} Dienste
+Restart	Neu starten
+Stop	Stoppen
+Start service {} ({}) on the firewall?	Dienst {} ({}) auf der Firewall starten?
+Restart service {} ({}) on the firewall?	Dienst {} ({}) auf der Firewall neu starten?
+Stop service {} ({}) on the firewall?	Dienst {} ({}) auf der Firewall stoppen?
+Description	Beschreibung
+Id	ID
+State	Zustand
+Actions	Aktionen
+Missing service list.	Dienstliste fehlt.
+Working…	Wird ausgeführt…
+Service task stopped.	Dienstaufgabe beendet.
+Start, restart and stop OPNsense services.	OPNsense-Dienste starten, neu starten und stoppen.
+Sign in to OPNsense to manage services.	Bei OPNsense anmelden, um Dienste zu verwalten.
+Refresh	Aktualisieren
+Search services	Dienste suchen
+No services to show.	Keine Dienste vorhanden.
+Locked or core service: stopping is blocked. Use Restart.	Gesperrter oder zentraler Dienst: Stoppen ist gesperrt. Neu starten verwenden.
+Confirm service action	Dienstaktion bestätigen
+Page {} of {} · {} entries	Seite {} von {} · {} Einträge
+Page {} · {} entries	Seite {} · {} Einträge
+{} (empty)	{} (leer)
+Not readable: {}	Nicht lesbar: {}
+any	alle
+Emergency	Notfall
+Alert	Alarm
+Critical	Kritisch
+Error	Fehler
+Warning	Warnung
+Notice	Hinweis
+Informational	Information
+Debug	Debug
+{} of {} loaded rows match.	{} von {} geladenen Zeilen passen.
+Exported {} rows.	{} Zeilen exportiert.
+Could not export log: {}	Log konnte nicht exportiert werden: {}
+Severity	Schweregrad
+Process	Prozess
+Message	Meldung
+Response has no log rows.	Antwort enthält keine Logzeilen.
+Log not readable on this appliance.	Log auf dieser Firewall nicht lesbar.
+Loading…	Wird geladen…
+Log task stopped.	Log-Aufgabe beendet.
+Log	Log
+Read the OPNsense log files this account can access.	Die OPNsense-Logdateien lesen, auf die dieses Konto zugreifen darf.
+System logs require a direct OPNsense connection.	Systemlogs erfordern eine direkte OPNsense-Verbindung.
+Sign in to OPNsense to read logs.	Bei OPNsense anmelden, um Logs zu lesen.
+Filter loaded rows	Geladene Zeilen filtern
+Search phrase	Suchbegriff
+Searching this log on the appliance times out, so only the loaded page is filtered.	Die Suche in diesem Log auf der Firewall dauert zu lange, daher wird nur die geladene Seite gefiltert.
+Searched on the appliance when the log is loaded.	Wird beim Laden des Logs auf der Firewall gesucht.
+Rows	Zeilen
+Load	Laden
+Check access	Zugriff prüfen
+Checking access…	Zugriff wird geprüft…
+◀ Prev	◀ Zurück
+Next ▶	Weiter ▶
+Auto-refresh	Automatisch aktualisieren
+Reloads page 1 every 10 seconds while this page is open.	Lädt Seite 1 alle 10 Sekunden neu, solange diese Seite offen ist.
+Export CSV…	CSV exportieren…
+No log entries loaded.	Keine Logeinträge geladen.
+1 hour	1 Stunde
+6 hours	6 Stunden
+24 hours	24 Stunden
+7 days	7 Tage
+30 days	30 Tage
+{} events · {} — {}	{} Ereignisse · {} — {}
+Server trend buckets	Server-Trendintervalle
+Recent server events	Aktuelle Serverereignisse
+Recorded lease changes and batch results.	Aufgezeichnete Lease-Änderungen und Stapelergebnisse.
+Reload history	Verlauf neu laden
+No recorded runs.	Keine aufgezeichneten Durchläufe.
+Export run log…	Durchlauf-Log exportieren…
+Lease and firewall analysis per segment and device.	Lease- und Firewall-Analyse pro Segment und Gerät.
+Server analysis	Serveranalyse
+Refresh dashboard	Dashboard aktualisieren
+Loading server analysis…	Serveranalyse wird geladen…
+No records in this time window.	Keine Einträge in diesem Zeitraum.
+Static	Statisch
+Dynamic	Dynamisch
+high	hoch
+low	niedrig
+medium	mittel
+risk	Risiko
+Unknown private address {} appeared in {} blocked events.	Unbekannte private Adresse {} tauchte in {} blockierten Ereignissen auf.
+{} static devices without observed firewall activity	{} statische Geräte ohne beobachtete Firewall-Aktivität
+{} · {} of {} active · {} blocks · average risk {}	{} · {} von {} aktiv · {} Blockierungen · durchschnittliches Risiko {}
+Devices by risk ({})	Geräte nach Risiko ({})
+{} · {} · {} identity confidence	{} · {} · Identitätssicherheit {}
+{} passed · {} blocked · last seen {}	{} erlaubt · {} blockiert · zuletzt gesehen {}
+{} · {} blocked	{} · {} blockiert
+Firewall evidence: {} blocks × 6 points	Firewall-Nachweis: {} Blockierungen × 6 Punkte
+{} · {} passed · {} blocked	{} · {} erlaubt · {} blockiert
+Network analysis	Netzwerkanalyse
+Segment health	Zustand der Segmente
+Blocked destinations	Blockierte Ziele
+Unknown private addresses	Unbekannte private Adressen
+Update {} {} {} → {} {} {}	Aktualisieren {} {} {} → {} {} {}
+Delete	Löschen
+Update	Aktualisieren
+Add	Hinzufügen
+Review static changes · {}	Statische Änderungen prüfen · {}
+Clear: {}	Abwählen: {}
+Select all: {}	Alle auswählen: {}
+Selecting this update also deletes {} · {} · {}	Diese Aktualisierung löscht außerdem {} · {} · {}
+Destination: {} · {}	Ziel: {} · {}
+Dry run · {}	Probelauf · {}
+{} · {} planned changes	{} · {} geplante Änderungen
+Reservation changed: {} · {}. Refresh and review again.	Reservierung geändert: {} · {}. Aktualisieren und erneut prüfen.
+Multiple reservations use {}.	Mehrere Reservierungen verwenden {}.
+{} conflicts with existing {}.	{} steht im Konflikt mit bestehendem {}.
+Dry run	Probelauf
+I confirm the selected changes	Ich bestätige die ausgewählten Änderungen
+Run preview	Vorschau ausführen
+Apply selected changes	Ausgewählte Änderungen anwenden
+Version {} is available.	Version {} ist verfügbar.
+Installed version {}	Installierte Version {}
+Update exceeded download limit	Update überschreitet die Downloadgrenze
+Update manifest signature verification failed	Signaturprüfung des Update-Manifests fehlgeschlagen
+Invalid release version	Ungültige Release-Version
+Invalid installed version	Ungültige installierte Version
+Missing installer digest	Installer-Prüfsumme fehlt
+Installer checksum verification failed	Prüfsumme des Installers stimmt nicht
+Update task stopped	Update-Aufgabe beendet
+This version is up to date.	Diese Version ist aktuell.
+Installer opened.	Installer geöffnet.
+Software updates	Software-Updates
+Check for updates	Nach Updates suchen
+Checking release…	Release wird geprüft…
+Download update, close app and open installer	Update herunterladen, App schließen und Installer öffnen
+Downloading and verifying installer…	Installer wird heruntergeladen und geprüft…

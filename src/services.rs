@@ -5,6 +5,8 @@ use eframe::egui;
 use egui_extras::Column;
 use serde_json::Value;
 use std::{sync::mpsc, time::Duration};
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 /// Core services that may be restarted but never stopped from here.
 const NO_STOP: [&str; 6] = [
@@ -30,7 +32,7 @@ fn flag(v: &Value) -> bool {
     }
 }
 pub(crate) fn parse(v: &Value) -> Result<Vec<Service>, String> {
-    let rows = v["rows"].as_array().ok_or("Missing service list.")?;
+    let rows = v["rows"].as_array().ok_or(tr("Missing service list."))?;
     Ok(rows
         .iter()
         .filter_map(|r| {
@@ -77,13 +79,13 @@ fn act(session: &Session, action: &str, id: &str) -> Reply {
     let Some(row) = before.iter().find(|s| s.id == id).cloned() else {
         return Reply {
             rows: Some(before),
-            status: format!("Service {id} no longer exists; nothing was sent."),
+            status: trf("Service {} no longer exists; nothing was sent.", &[&id]),
         };
     };
     if action == "stop" && !can_stop(&row) {
         return Reply {
             rows: Some(before),
-            status: format!("Stopping {id} is blocked; use Restart instead."),
+            status: trf("Stopping {} is blocked; use Restart instead.", &[&id]),
         };
     }
     let sent = session.service_action(action, id);
@@ -94,7 +96,7 @@ fn act(session: &Session, action: &str, id: &str) -> Reply {
         .ok()
         .and_then(|rows| rows.iter().find(|s| s.id == id))
         .map(|s| s.running);
-    let change = format!("{} → {}", state(Some(row.running)), state(now));
+    let change = format!("{} → {}", tr(state(Some(row.running))), tr(state(now)));
     Reply {
         status: match sent {
             Ok(_) => format!("{action} {id}: {change}"),
@@ -122,7 +124,7 @@ impl Services {
         let (tx, rx) = mpsc::channel();
         let (session, ctx) = (session.clone(), ctx.clone());
         self.pending = Some(rx);
-        self.status = "Working…".into();
+        self.status = tr("Working…").into();
         std::thread::spawn(move || {
             let _ = tx.send(job(&session));
             ctx.request_repaint();
@@ -135,7 +137,7 @@ impl Services {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(_) => Reply {
                 rows: None,
-                status: "Service task stopped.".into(),
+                status: tr("Service task stopped.").into(),
             },
         };
         self.pending = None;
@@ -145,25 +147,25 @@ impl Services {
         }
     }
     pub fn show(&mut self, ui: &mut egui::Ui, session: Option<&Backend>) {
-        style::page_header(ui, "Services", "Start, restart and stop OPNsense services.");
+        style::page_header(ui, tr("Services"), tr("Start, restart and stop OPNsense services."));
         self.poll();
         let session = match session {
             Some(Backend::Direct(s)) => s,
             Some(_) => {
-                style::empty_state(ui, DIRECT_ONLY);
+                style::empty_state(ui, tr(DIRECT_ONLY));
                 return;
             }
             None => {
                 self.rows.clear();
                 self.status.clear();
-                style::empty_state(ui, "Sign in to OPNsense to manage services.");
+                style::empty_state(ui, tr("Sign in to OPNsense to manage services."));
                 return;
             }
         };
         let idle = self.pending.is_none();
         let refresh = |s: &Session| match load(s) {
             Ok(rows) => Reply {
-                status: format!("{} services", rows.len()),
+                status: trf("{} services", &[&rows.len()]),
                 rows: Some(rows),
             },
             Err(status) => Reply { rows: None, status },
@@ -172,10 +174,10 @@ impl Services {
             self.run(ui.ctx(), session, refresh);
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(idle, egui::Button::new("Refresh")).clicked() {
+            if ui.add_enabled(idle, egui::Button::new(tr("Refresh"))).clicked() {
                 self.run(ui.ctx(), session, refresh);
             }
-            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search services"));
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(tr("Search services")));
             if !idle {
                 ui.spinner();
             }
@@ -193,7 +195,7 @@ impl Services {
             .collect();
         let mut confirm = None;
         if rows.is_empty() && idle {
-            style::empty_state(ui, "No services to show.");
+            style::empty_state(ui, tr("No services to show."));
         } else {
             style::table(ui)
                 .resizable(true)
@@ -202,7 +204,7 @@ impl Services {
                 .column(Column::initial(80.))
                 .column(Column::remainder())
                 .header(style::HEADER_HEIGHT, |mut row| {
-                    for title in ["Description", "Id", "State", "Actions"] {
+                    for title in ["Description", "Id", "State", "Actions"].map(tr) {
                         row.col(|ui| {
                             style::header_text(ui, title);
                         });
@@ -223,21 +225,21 @@ impl Services {
                             } else {
                                 style::Kind::Neutral
                             };
-                            style::status_chip(ui, kind, state(Some(s.running)));
+                            style::status_chip(ui, kind, tr(state(Some(s.running))));
                         });
                         row.col(|ui| {
                             ui.add_enabled_ui(idle && valid_id(&s.id), |ui| {
                                 for (action, label) in ACTIONS {
                                     let blocked = action == "stop" && !can_stop(s);
                                     let button = if action == "stop" {
-                                        style::danger_button(label)
+                                        style::danger_button(tr(label))
                                     } else {
-                                        egui::Button::new(label)
+                                        egui::Button::new(tr(label))
                                     };
                                     let r = ui.add_enabled(!blocked, button);
                                     if blocked {
                                         r.on_disabled_hover_text(
-                                        "Locked or core service: stopping is blocked. Use Restart.",
+                                        tr("Locked or core service: stopping is blocked. Use Restart."),
                                     );
                                     } else if r.clicked() {
                                         confirm = Some((action, label, s.clone()));
@@ -255,23 +257,25 @@ impl Services {
             return;
         };
         let (mut go, mut cancel) = (false, false);
-        egui::Window::new("Confirm service action")
+        egui::Window::new(tr("Confirm service action"))
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
             .show(ui.ctx(), |ui| {
-                ui.label(format!(
-                    "{label} service {} ({}) on the firewall?",
-                    service.description, service.id
-                ));
+                let question = match *action {
+                    "start" => "Start service {} ({}) on the firewall?",
+                    "restart" => "Restart service {} ({}) on the firewall?",
+                    _ => "Stop service {} ({}) on the firewall?",
+                };
+                ui.label(trf(question, &[&service.description, &service.id]));
                 ui.horizontal(|ui| {
                     let button = if *action == "stop" {
-                        style::danger_button(label)
+                        style::danger_button(tr(label))
                     } else {
-                        style::primary_button(label)
+                        style::primary_button(tr(label))
                     };
                     go = ui.add_enabled(idle, button).clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    cancel = ui.button(tr("Cancel")).clicked();
                 });
             });
         if go {

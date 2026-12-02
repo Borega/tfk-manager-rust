@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot};
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 const LIMIT: usize = 500;
 const FIELDS: [&str; 9] = [
@@ -222,7 +224,7 @@ impl Firewall {
     fn controls(&mut self, ui: &mut egui::Ui, session: Option<&Backend>) {
         ui.horizontal_wrapped(|ui| {
             if self.rx.is_some() || self.retry.is_some() {
-                if ui.button("Stop stream").clicked() {
+                if ui.button(tr("Stop stream")).clicked() {
                     if let Some(s) = self.stop.take() {
                         let _ = s.send(());
                     }
@@ -234,7 +236,7 @@ impl Firewall {
             } else if ui
                 .add_enabled(
                     session.is_some(),
-                    style::primary_button("Start live stream"),
+                    style::primary_button(tr("Start live stream")),
                 )
                 .clicked()
                 && let Some(s) = session
@@ -242,7 +244,7 @@ impl Firewall {
                 self.start(s.clone());
             }
             if ui
-                .add_enabled(!self.rows.is_empty(), egui::Button::new("Clear log"))
+                .add_enabled(!self.rows.is_empty(), egui::Button::new(tr("Clear log")))
                 .clicked()
             {
                 self.rows.clear();
@@ -251,17 +253,16 @@ impl Firewall {
             }
             ui.label(
                 egui::RichText::new(if session.is_none() {
-                    "Sign in to OPNsense to stream events."
+                    tr("Sign in to OPNsense to stream events.")
                 } else {
-                    &self.status
+                    tr(&self.status)
                 })
                 .color(style::MUTED),
             );
             if let Some(last) = self.last {
-                ui.weak(format!(
+                ui.weak(trf(
                     "{} events · last {}s ago",
-                    self.total,
-                    last.elapsed().as_secs()
+                    &[&self.total, &last.elapsed().as_secs()],
                 ));
             }
         });
@@ -269,12 +270,12 @@ impl Firewall {
     pub fn show(&mut self, ui: &mut egui::Ui, session: Option<&Backend>, analytics: bool) {
         if analytics {
             ui.add_space(style::SPACE_MD);
-            style::section(ui, "Firewall activity");
+            style::section(ui, tr("Firewall activity"));
         } else {
             style::page_header(
                 ui,
-                "Firewall log",
-                "Live pass, block and redirect events from OPNsense.",
+                tr("Firewall log"),
+                tr("Live pass, block and redirect events from OPNsense."),
             );
         }
         if let Some(session) = session
@@ -286,7 +287,7 @@ impl Firewall {
         }
         self.controls(ui, session);
         if analytics {
-            ui.label(format!("{} recent events", self.rows.len()));
+            ui.label(trf("{} recent events", &[&self.rows.len()]));
             for (name, actions) in [
                 ("Passed", &["pass"][..]),
                 ("Blocked", &["block", "drop"][..]),
@@ -297,7 +298,7 @@ impl Firewall {
                     .iter()
                     .filter(|e| actions.contains(&e.cells[1].as_str()))
                     .count();
-                ui.label(name);
+                ui.label(tr(name));
                 ui.add(
                     egui::ProgressBar::new(count as f32 / self.rows.len().max(1) as f32)
                         .text(count.to_string())
@@ -308,9 +309,9 @@ impl Firewall {
         }
         ui.horizontal_wrapped(|ui| {
             for (i, name) in ["All", "Pass", "Block", "Redirect"].iter().enumerate() {
-                ui.selectable_value(&mut self.filter, i, *name);
+                ui.selectable_value(&mut self.filter, i, tr(name));
             }
-            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search firewall events"));
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(tr("Search firewall events")));
         });
         let needle = self.query.trim().to_lowercase();
         let rows:Vec<_>=self.rows.iter().rev().filter(|r| match self.filter{1=>r.cells[1]=="pass",2=>matches!(r.cells[1].as_str(),"block"|"drop"),3=>r.cells[1]=="rdr",_=>true} && r.search.contains(&needle)).collect();
@@ -318,9 +319,9 @@ impl Firewall {
             style::empty_state(
                 ui,
                 if self.rows.is_empty() {
-                    "No firewall events yet."
+                    tr("No firewall events yet.")
                 } else {
-                    "No events match these filters."
+                    tr("No events match these filters.")
                 },
             );
             return;
@@ -345,7 +346,7 @@ impl Firewall {
                         "Count",
                     ] {
                         row.col(|ui| {
-                            style::header_text(ui, title);
+                            style::header_text(ui, tr(title));
                         });
                     }
                 })

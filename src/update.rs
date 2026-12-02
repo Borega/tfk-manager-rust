@@ -4,6 +4,8 @@ use reqwest::blocking::Client;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{io::Read, process::Command, sync::mpsc, time::Duration};
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 const KEY: &str = "RWQPW6gqyGvJcNjZRyIXnqoF3XP+L0VVWqK8ujo+fTwnDyjUIYbKb7h7";
 const INSTALLER: &str = if cfg!(windows) {
@@ -34,7 +36,7 @@ fn fetch(file: &str, limit: u64) -> Result<Vec<u8>, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > limit {
-        return Err("Update exceeded download limit".into());
+        return Err(tr("Update exceeded download limit").into());
     }
     Ok(bytes)
 }
@@ -60,17 +62,17 @@ fn verified_offer(manifest: &[u8], raw: &[u8], key: &str) -> Result<Option<Offer
         .map_err(|e| e.to_string())?;
     PublicKey::from_base64(key)
         .and_then(|k| k.verify(manifest, &signature, true))
-        .map_err(|_| "Update manifest signature verification failed")?;
+        .map_err(|_| tr("Update manifest signature verification failed"))?;
     let data: Value = serde_json::from_slice(manifest).map_err(|e| e.to_string())?;
     let name = data["version"].as_str().ok_or("Missing release version")?;
-    if version(name).ok_or("Invalid release version")?
-        <= version(env!("CARGO_PKG_VERSION")).ok_or("Invalid installed version")?
+    if version(name).ok_or(tr("Invalid release version"))?
+        <= version(env!("CARGO_PKG_VERSION")).ok_or(tr("Invalid installed version"))?
     {
         return Ok(None);
     }
     let digest = data[INSTALLER]
         .as_str()
-        .ok_or("Missing installer digest")?
+        .ok_or(tr("Missing installer digest"))?
         .to_owned();
     Ok(Some(Offer {
         version: name.into(),
@@ -80,7 +82,7 @@ fn verified_offer(manifest: &[u8], raw: &[u8], key: &str) -> Result<Option<Offer
 fn install(offer: Offer) -> Result<(), String> {
     let bytes = fetch(INSTALLER, 150 * 1024 * 1024)?;
     if format!("{:x}", Sha256::digest(&bytes)) != offer.digest {
-        return Err("Installer checksum verification failed".into());
+        return Err(tr("Installer checksum verification failed").into());
     }
     let dir = tempfile::Builder::new()
         .prefix("tfk-update-")
@@ -125,20 +127,20 @@ impl Update {
         let result = match rx.try_recv() {
             Ok(r) => r,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err("Update task stopped".into()),
+            Err(_) => Err(tr("Update task stopped").into()),
         };
         self.pending = None;
         self.installing = false;
         self.message = match result {
             Ok(ResultState::Checked(Some(offer))) => {
-                let message = format!("Version {} is available.", offer.version);
+                let message = trf("Version {} is available.", &[&offer.version]);
                 self.offer = Some(offer);
                 message
             }
-            Ok(ResultState::Checked(None)) => "This version is up to date.".into(),
+            Ok(ResultState::Checked(None)) => tr("This version is up to date.").into(),
             Ok(ResultState::Launched) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                "Installer opened.".into()
+                tr("Installer opened.").into()
             }
             Err(e) => e,
         };
@@ -153,27 +155,27 @@ impl Update {
         self.installing
     }
     pub fn show(&mut self, ui: &mut egui::Ui, idle: bool) {
-        crate::style::section(ui, "Software updates");
+        crate::style::section(ui, tr("Software updates"));
         ui.label(
-            egui::RichText::new(format!("Installed version {}", env!("CARGO_PKG_VERSION")))
+            egui::RichText::new(trf("Installed version {}", &[&env!("CARGO_PKG_VERSION")]))
                 .color(crate::style::MUTED),
         );
         ui.add_enabled_ui(idle && self.pending.is_none(), |ui| {
-            if ui.button("Check for updates").clicked() {
+            if ui.button(tr("Check for updates")).clicked() {
                 self.offer = None;
-                self.message = "Checking release…".into();
+                self.message = tr("Checking release…").into();
                 self.run(ui.ctx().clone(), || check().map(ResultState::Checked));
             }
             if self.offer.is_some()
                 && ui
                     .add(crate::style::primary_button(
-                        "Download update, close app and open installer",
+                        tr("Download update, close app and open installer"),
                     ))
                     .clicked()
             {
                 let offer = self.offer.take().unwrap();
                 self.installing = true;
-                self.message = "Downloading and verifying installer…".into();
+                self.message = tr("Downloading and verifying installer…").into();
                 self.run(ui.ctx().clone(), move || {
                     install(offer).map(|_| ResultState::Launched)
                 });
