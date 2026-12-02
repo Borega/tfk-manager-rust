@@ -15,3 +15,162 @@ Check the IPv4 range for {}.	IPv4-Bereich für {} prüfen.
 Ranges saved. Refresh leases to update usage.	Bereiche gespeichert. Leases aktualisieren, um die Auslastung neu zu berechnen.
 {} {}% full	{} zu {} % belegt
 Language	Sprache
+Local workspace	Lokaler Arbeitsbereich
+Installing update…	Update wird installiert…
+Update available	Update verfügbar
+WORKSPACE	ARBEITSBEREICH
+Direct · {}	Direkt · {}
+Delegated · {}	Delegiert · {}
+Firewall stream · {}	Firewall-Stream · {}
+Inventory sync	Inventarabgleich
+Live leases	Aktuelle Leases
+Firewall log	Firewall-Log
+Services	Dienste
+System log	Systemlog
+Network activity	Netzwerkaktivität
+Run history	Verlauf
+Settings	Einstellungen
+Connected to {} as {}	Verbunden mit {} als {}
+Could not forget certificate: {}	Zertifikat konnte nicht vergessen werden: {}
+Trusted certificate forgotten.	Vertrauenswürdiges Zertifikat vergessen.
+New certificate, SHA-256 fingerprint {}	Neues Zertifikat, SHA-256-Fingerabdruck {}
+Untrusted certificate, SHA-256 fingerprint {}	Nicht vertrauenswürdiges Zertifikat, SHA-256-Fingerabdruck {}
+Could not save certificate: {}	Zertifikat konnte nicht gespeichert werden: {}
+API username	API-Benutzername
+API key	API-Schlüssel
+API secret	API-Geheimnis
+Connect to an OPNsense appliance or a delegated server.	Mit einer OPNsense-Firewall oder einem delegierten Server verbinden.
+Connection	Verbindung
+Direct appliance	Direkt zur Firewall
+Delegated server	Delegierter Server
+Server URL	Server-URL
+Appliance URL	Firewall-URL
+https://firewall (port 81 unless given)	https://firewall (Port 81, falls nicht angegeben)
+Username	Benutzername
+Password	Passwort
+Proxy shared secret	Gemeinsames Proxy-Geheimnis
+Proxy request audience	Proxy-Zielgruppe (audience)
+Session cookie (optional)	Sitzungscookie (optional)
+Certificate trust	Zertifikatsvertrauen
+System trust	Systemvertrauen
+Select a trusted PEM CA, or the exact appliance certificate in DER form	Eine vertrauenswürdige PEM-CA oder das genaue Firewall-Zertifikat im DER-Format wählen
+Reset	Zurücksetzen
+Forget trusted certificate	Vertrauenswürdiges Zertifikat vergessen
+Remember this connection in the OS credential store	Diese Verbindung im Anmeldeinformationsspeicher des Systems merken
+The appliance certificate changed. Only trust it if you renewed the certificate.	Das Firewall-Zertifikat hat sich geändert. Nur vertrauen, wenn Sie das Zertifikat erneuert haben.
+Replace trusted certificate	Vertrauenswürdiges Zertifikat ersetzen
+Trust this appliance	Dieser Firewall vertrauen
+Compare the fingerprint with the appliance before trusting it	Fingerabdruck vor dem Vertrauen mit der Firewall vergleichen
+No application data directory	Kein Anwendungsdatenverzeichnis
+Sign in	Anmelden
+Signing in…	Anmeldung läuft…
+Discover API account	API-Konto ermitteln
+Checking API account…	API-Konto wird geprüft…
+Disconnect	Trennen
+Lease refresh	Lease-Aktualisierung
+Automatically refresh leases	Leases automatisch aktualisieren
+OPNsense API account	OPNsense-API-Konto
+Load saved account	Gespeichertes Konto laden
+No saved API account.	Kein gespeichertes API-Konto.
+Save API account	API-Konto speichern
+API account saved.	API-Konto gespeichert.
+Certificate	Zertifikat
+API discovery: {}	API-Ermittlung: {}
+API credential store: {}	API-Anmeldespeicher: {}
+Showing local lease and firewall analysis. Server dashboard unavailable: {}. Retry in {}s.	Lokale Lease- und Firewall-Analyse wird angezeigt. Server-Dashboard nicht verfügbar: {}. Neuer Versuch in {} s.
+Connected to OPNsense	Mit OPNsense verbunden
+{} static	{} statisch
+Static leases: {}	Statische Leases: {}
+{} dynamic	{} dynamisch
+Dynamic leases: {}	Dynamische Leases: {}
+Loaded {} reservations (also used by Inventory sync).	{} Reservierungen geladen (auch für den Inventarabgleich).
+Loaded {} dynamic leases.	{} dynamische Leases geladen.
+Use suggested IP {}	Vorgeschlagene IP {} verwenden
+Use suggested name {}	Vorgeschlagenen Namen {} verwenden
+Update existing reservation · {}	Bestehende Reservierung aktualisieren · {}
+Signed in as {}	Angemeldet als {}
+Last complete lease refresh {}s ago · stale	Letzte vollständige Lease-Aktualisierung vor {} s · veraltet
+Last complete lease refresh {}s ago	Letzte vollständige Lease-Aktualisierung vor {} s
+Export {} CSV…	{} als CSV exportieren…
+Exported {} reservations.	{} Reservierungen exportiert.
+Refreshing live leases…	Aktuelle Leases werden aktualisiert…
+Refreshed live leases.	Aktuelle Leases aktualisiert.
+Restoring delegated session…	Delegierte Sitzung wird wiederhergestellt…
+Loading live OPNsense data…	Aktuelle OPNsense-Daten werden geladen…
+Applying selected static changes…	Ausgewählte statische Änderungen werden angewendet…
+Applying batch and refreshing leases…	Stapel wird angewendet und Leases werden aktualisiert…
+Cancel remaining	Restliche abbrechen
+Live batch results	Laufende Stapelergebnisse
+Last batch results	Letzte Stapelergebnisse
+Connection task stopped.	Verbindungsaufgabe beendet.
+Loaded server analysis.	Serveranalyse geladen.
+Move dynamic lease to static	Dynamisches Lease in statisch umwandeln
+Hostname	Hostname
+IPv4 address	IPv4-Adresse
+IP taken	IP vergeben
+Name taken	Name vergeben
+MAC taken	MAC vergeben
+Already reserved	Bereits reserviert
+Update IP	IP aktualisieren
+Update MAC	MAC aktualisieren
+Update static entry	Statischen Eintrag aktualisieren
+Move to static	In statisch umwandeln
+Cancel	Abbrechen
+Checking reservations before applying…	Reservierungen werden vor dem Anwenden geprüft…
+Refreshing leases…	Leases werden aktualisiert…
+Move cancelled.	Umwandlung abgebrochen.
+Loading static reservations…	Statische Reservierungen werden geladen…
+Disconnected.	Getrennt.
+What the appliance holds right now: static reservations and dynamic leases. Move a dynamic lease to a reservation or export either list.	Was die Firewall gerade vergeben hat: statische Reservierungen und dynamische Leases. Dynamische Leases in Reservierungen umwandeln oder beide Listen exportieren.
+Refresh static leases	Statische Leases aktualisieren
+Refresh dynamic leases	Dynamische Leases aktualisieren
+Loading dynamic leases…	Dynamische Leases werden geladen…
+Not signed in to an appliance.	Nicht bei einer Firewall angemeldet.
+Open connection settings	Verbindungseinstellungen öffnen
+Lease operation history	Verlauf der Lease-Vorgänge
+Dynamic leases	Dynamische Leases
+All interfaces	Alle Schnittstellen
+Export displayed dynamic leases…	Angezeigte dynamische Leases exportieren…
+Exported dynamic leases.	Dynamische Leases exportiert.
+Move	Umwandeln
+Interface	Schnittstelle
+MAC	MAC
+Status	Status
+Online	Online
+Start	Beginn
+End	Ende
+Move…	Umwandeln…
+Exists	Vorhanden
+Yes	Ja
+No	Nein
+Checking current static reservations…	Aktuelle statische Reservierungen werden geprüft…
+{}  ·  {} leases	{}  ·  {} Leases
+{} ignored CSV rows	{} ignorierte CSV-Zeilen
+{} rows	{} Zeilen
+Export failed: {}	Export fehlgeschlagen: {}
+Incoming inventory	Eingehendes Inventar
+Current reservations	Aktuelle Reservierungen
+Awaiting CSV	Warte auf CSV
+Open CSV…	CSV öffnen…
+Paste…	Einfügen…
+Refresh from appliance	Von der Firewall aktualisieren
+Compare your inventory CSV with the reservations on the appliance, review the differences and apply them as one batch.	Inventar-CSV mit den Reservierungen auf der Firewall vergleichen, Unterschiede prüfen und als einen Stapel anwenden.
+I reviewed the ignored rows. Continue with valid leases.	Ich habe die ignorierten Zeilen geprüft. Mit gültigen Leases fortfahren.
+Review batch…	Stapel prüfen…
+Lease review	Lease-Prüfung
+Search name, IP or MAC	Name, IP oder MAC suchen
+All statuses	Alle Status
+Export review…	Prüfung exportieren…
+Open or paste a lease CSV to start review.	Lease-CSV öffnen oder einfügen, um die Prüfung zu starten.
+No leases match these filters.	Keine Leases entsprechen diesen Filtern.
+Device	Gerät
+IP descending	IP absteigend
+IP ascending	IP aufsteigend
+MAC address	MAC-Adresse
+Paste incoming inventory	Eingehendes Inventar einfügen
+Paste existing export	Bestehenden Export einfügen
+Semicolon-separated CSV with Name, IP and MAC columns.	Durch Semikolon getrennte CSV mit den Spalten Name, IP und MAC.
+Import rows	Zeilen importieren
+Pasted CSV	Eingefügte CSV
+Lease details	Lease-Details
+Matching records in existing export	Passende Einträge im bestehenden Export

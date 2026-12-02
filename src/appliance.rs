@@ -15,6 +15,8 @@ use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, TryRecvError},
 };
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 pub(crate) enum Reply {
     Connected(
@@ -118,10 +120,10 @@ impl Appliance {
         let elapsed = self.last_update.map(|t| t.elapsed()).unwrap_or_default();
         if elapsed >= interval {
             self.last_update = Some(std::time::Instant::now());
-            self.run(ctx.clone(), "Refreshing live leases…", move || {
+            self.run(ctx.clone(), tr("Refreshing live leases…"), move || {
                 Ok(Self::refresh_after(
                     &s,
-                    "Refreshed live leases.".into(),
+                    tr("Refreshed live leases.").into(),
                     false,
                 ))
             });
@@ -139,9 +141,9 @@ impl Appliance {
             match s.api_account() {
                 Ok(None) => Some(
                     s.discover_api_account()
-                        .unwrap_or_else(|e| format!("API discovery: {e}")),
+                        .unwrap_or_else(|e| trf("API discovery: {}", &[&e])),
                 ),
-                Err(e) => Some(format!("API credential store: {e}")),
+                Err(e) => Some(trf("API credential store: {}", &[&e])),
                 Ok(Some(_)) => None,
             }
         } else {
@@ -157,7 +159,7 @@ impl Appliance {
             self.proxy_audience = audience;
             self.delegated = true;
             self.remember = true;
-            self.run(ctx, "Restoring delegated session…", move || {
+            self.run(ctx, tr("Restoring delegated session…"), move || {
                 Proxy::restore(&address, &user)
                     .map(Backend::Delegated)
                     .map(Self::connected)
@@ -166,7 +168,7 @@ impl Appliance {
             self.address = saved.address.clone();
             self.user = saved.username.clone();
             self.certificate = saved.certificate.clone();
-            self.run(ctx, "Loading live OPNsense data…", move || {
+            self.run(ctx, tr("Loading live OPNsense data…"), move || {
                 let password = saved.password()?;
                 match Session::authenticate(
                     &saved.address,
@@ -216,7 +218,7 @@ impl Appliance {
         let (sender, receiver) = mpsc::channel();
         self.progress = Some(receiver);
         let repaint = ctx.clone();
-        self.run(ctx, "Applying selected static changes…", move || {
+        self.run(ctx, tr("Applying selected static changes…"), move || {
             let before = session.reservation_snapshot()?;
             let mut report = Vec::new();
             batch.execute_with_progress(
@@ -239,11 +241,11 @@ impl Appliance {
     pub fn batch_status(&self, ui: &mut Ui) {
         if let Some(cancel) = &self.batch_cancel {
             ui.horizontal(|ui| {
-                style::loading(ui, "Applying batch and refreshing leases…");
+                style::loading(ui, tr("Applying batch and refreshing leases…"));
                 if ui
                     .add_enabled(
                         !cancel.load(Ordering::Acquire),
-                        egui::Button::new("Cancel remaining"),
+                        egui::Button::new(tr("Cancel remaining")),
                     )
                     .clicked()
                 {
@@ -253,9 +255,9 @@ impl Appliance {
         }
         if !self.batch_log.is_empty() {
             egui::CollapsingHeader::new(if self.batch_cancel.is_some() {
-                "Live batch results"
+                tr("Live batch results")
             } else {
-                "Last batch results"
+                tr("Last batch results")
             })
             .default_open(true)
             .show(ui, |ui| {
@@ -293,7 +295,7 @@ impl Appliance {
         };
         let reply = match rx.try_recv() {
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("Connection task stopped.".to_owned()),
+            Err(TryRecvError::Disconnected) => Err(tr("Connection task stopped.").to_owned()),
             Ok(reply) => reply,
         };
         self.pending = None;
@@ -304,7 +306,7 @@ impl Appliance {
                 self.dashboard_due =
                     Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
                 self.analytics = Some(data);
-                "Loaded server analysis.".into()
+                tr("Loaded server analysis.").into()
             }
             Ok(Reply::AnalysisFallback(error)) => {
                 self.analytics = None;
@@ -312,8 +314,9 @@ impl Appliance {
                 self.dashboard_failures = self.dashboard_failures.saturating_add(1);
                 self.dashboard_due =
                     Some(std::time::Instant::now() + std::time::Duration::from_secs(seconds));
-                format!(
-                    "Showing local lease and firewall analysis. Server dashboard unavailable: {error}. Retry in {seconds}s."
+                trf(
+                    "Showing local lease and firewall analysis. Server dashboard unavailable: {}. Retry in {}s.",
+                    &[&error, &seconds],
                 )
             }
             Ok(Reply::Notice(msg)) => msg,
@@ -387,23 +390,23 @@ impl Appliance {
                 self.lease_failures = 0;
                 self.api_account = Default::default();
                 self.schedule_leases(static_rows.is_ok() && dynamic.is_ok());
-                let mut summary = vec!["Connected to OPNsense".to_owned()];
+                let mut summary = vec![tr("Connected to OPNsense").to_owned()];
                 match static_rows {
                     Ok(s) => {
                         let counts: Vec<_> =
                             s.managed.iter().map(|m| m.len().to_string()).collect();
-                        summary.push(format!("{} static", counts.join(" / ")));
+                        summary.push(trf("{} static", &[&counts.join(" / ")]));
                         workspace.set_appliance_snapshot(s.managed.clone(), &self.active_address);
                         self.snapshot = Some(s);
                     }
-                    Err(e) => summary.push(format!("Static leases: {e}")),
+                    Err(e) => summary.push(trf("Static leases: {}", &[&e])),
                 }
                 match dynamic {
                     Ok(rows) => {
-                        summary.push(format!("{} dynamic", rows.len()));
+                        summary.push(trf("{} dynamic", &[&rows.len()]));
                         self.dynamic = rows;
                     }
-                    Err(e) => summary.push(format!("Dynamic leases: {e}")),
+                    Err(e) => summary.push(trf("Dynamic leases: {}", &[&e])),
                 }
                 summary.extend(api_status);
                 summary.join(" · ")
@@ -416,15 +419,15 @@ impl Appliance {
                     .zip(&rows)
                     .map(|(v, r)| format!("{} {}", r.len(), v.label))
                     .collect();
-                let msg = format!(
+                let msg = trf(
                     "Loaded {} reservations (also used by Inventory sync).",
-                    counts.join(", ")
+                    &[&counts.join(", ")],
                 );
                 workspace.set_appliance_snapshot(rows, &self.active_address);
                 msg
             }
             Ok(Reply::Dynamic(rows)) => {
-                let msg = format!("Loaded {} dynamic leases.", rows.len());
+                let msg = trf("Loaded {} dynamic leases.", &[&rows.len()]);
                 self.dynamic = rows;
                 msg
             }
@@ -455,7 +458,7 @@ impl Appliance {
         let mut selected = None;
         let mut cancel = false;
         let width = (ui.ctx().content_rect().width() - 64.0).clamp(240.0, 560.0);
-        egui::Window::new("Move dynamic lease to static")
+        egui::Window::new(tr("Move dynamic lease to static"))
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
@@ -469,7 +472,7 @@ impl Appliance {
                         ui.monospace(&draft.mac);
                     });
                     ui.separator();
-                    let hostname = ui.label("Hostname");
+                    let hostname = ui.label(tr("Hostname"));
                     ui.add_sized(
                         [width, 32.0],
                         egui::TextEdit::singleline(&mut draft.name)
@@ -477,7 +480,7 @@ impl Appliance {
                             .font(egui::FontId::proportional(16.0)),
                     )
                     .labelled_by(hostname.id);
-                    let ip = ui.label("IPv4 address");
+                    let ip = ui.label(tr("IPv4 address"));
                     ui.add_sized(
                         [width, 32.0],
                         egui::TextEdit::singleline(&mut draft.ip)
@@ -490,25 +493,25 @@ impl Appliance {
                     let mut suggestion_name = None;
                     let mut suggestion_ip = None;
                     for (conflict, label) in [
-                        (report.ip, "IP taken"),
-                        (report.name, "Name taken"),
-                        (report.mac, "MAC taken"),
-                        (report.exists, "Already reserved"),
+                        (report.ip, tr("IP taken")),
+                        (report.name, tr("Name taken")),
+                        (report.mac, tr("MAC taken")),
+                        (report.exists, tr("Already reserved")),
                     ] {
                         if let Some(row) = conflict {
                             ui.colored_label(
                                 style::WARNING,
-                                format!("{label}: {} · {} · {}", row.label(), row.ip, row.mac),
+                                format!("{}: {} · {} · {}", tr(label), row.label(), row.ip, row.mac),
                             );
                         }
                     }
                     if let Some(ip) = report.free_ip
-                        && ui.button(format!("Use suggested IP {ip}")).clicked()
+                        && ui.button(trf("Use suggested IP {}", &[&ip])).clicked()
                     {
                         suggestion_ip = Some(ip.to_string());
                     }
                     if let Some(name) = report.free_name.as_ref()
-                        && ui.button(format!("Use suggested name {name}")).clicked()
+                        && ui.button(trf("Use suggested name {}", &[&name])).clicked()
                     {
                         suggestion_name = Some(name.clone());
                     }
@@ -516,11 +519,11 @@ impl Appliance {
                         && snapshot.managed[draft.network].contains(old)
                     {
                         ui.separator();
-                        ui.strong(format!("Update existing reservation · {}", old.label()));
+                        ui.strong(trf("Update existing reservation · {}", &[&old.label()]));
                         ui.label(format!("{}   {}", old.ip, old.mac));
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut draft.update_ip, "Update IP");
-                            ui.checkbox(&mut draft.update_mac, "Update MAC");
+                            ui.checkbox(&mut draft.update_ip, tr("Update IP"));
+                            ui.checkbox(&mut draft.update_mac, tr("Update MAC"));
                         });
                         let action = Action::Update(old.clone());
                         let plan = conversion::prepare(draft, &action, snapshot);
@@ -530,7 +533,7 @@ impl Appliance {
                             ui.colored_label(style::DANGER, e);
                         }
                         if ui
-                            .add_enabled(plan.is_ok(), style::primary_button("Update static entry"))
+                            .add_enabled(plan.is_ok(), style::primary_button(tr("Update static entry")))
                             .clicked()
                         {
                             selected = Some(action);
@@ -544,13 +547,13 @@ impl Appliance {
                         if ui
                             .add_enabled(
                                 valid.is_ok() && report.target().is_none(),
-                                style::primary_button("Move to static"),
+                                style::primary_button(tr("Move to static")),
                             )
                             .clicked()
                         {
                             selected = Some(Action::Add);
                         }
-                        cancel = ui.button("Cancel").clicked();
+                        cancel = ui.button(tr("Cancel")).clicked();
                     });
                     if let Some(name) = suggestion_name {
                         draft.name = name;
@@ -570,7 +573,7 @@ impl Appliance {
             let draft = draft.clone();
             self.run(
                 ui.ctx().clone(),
-                "Checking reservations before applying…",
+                tr("Checking reservations before applying…"),
                 move || {
                     let fresh = session.reservation_snapshot()?;
                     let change = match conversion::prepare(&draft, &action, &fresh) {
@@ -585,10 +588,10 @@ impl Appliance {
             );
         } else if cancel {
             self.draft = None;
-            self.run(ui.ctx().clone(), "Refreshing leases…", move || {
+            self.run(ui.ctx().clone(), tr("Refreshing leases…"), move || {
                 Ok(Self::refresh_after(
                     &session,
-                    "Move cancelled.".into(),
+                    tr("Move cancelled.").into(),
                     false,
                 ))
             });
@@ -597,7 +600,7 @@ impl Appliance {
     /// Reload static reservations; both lease pages call this.
     pub fn refresh_static(&mut self, ctx: egui::Context) {
         if let Some(session) = self.session.clone() {
-            self.run(ctx, "Loading static reservations…", move || {
+            self.run(ctx, tr("Loading static reservations…"), move || {
                 session.reservation_snapshot().map(Reply::Static)
             });
         }
@@ -614,19 +617,19 @@ impl Appliance {
         self.snapshot = None;
         self.activity.clear();
         self.pools.clear();
-        self.message = "Disconnected.".into();
+        self.message = tr("Disconnected.").into();
     }
     pub fn show(&mut self, ui: &mut Ui) {
         style::page_header(
             ui,
-            "Live leases",
-            "What the appliance holds right now: static reservations and dynamic leases. Move a dynamic lease to a reservation or export either list.",
+            tr("Live leases"),
+            tr("What the appliance holds right now: static reservations and dynamic leases. Move a dynamic lease to a reservation or export either list."),
         );
         card(ui, |ui| {
             if let Some(session) = self.session.clone() {
                 style::section(ui, &self.active_address);
                 ui.label(
-                    RichText::new(format!("Signed in as {}", self.active_user)).color(style::MUTED),
+                    RichText::new(trf("Signed in as {}", &[&self.active_user])).color(style::MUTED),
                 );
                 if let Some(at) = self.lease_success {
                     let age = at.elapsed().as_secs();
@@ -637,28 +640,32 @@ impl Appliance {
                     };
                     ui.colored_label(
                         color,
-                        format!(
-                            "Last complete lease refresh {age}s ago{}",
-                            if age > 600 { " · stale" } else { "" }
+                        trf(
+                            if age > 600 {
+                                "Last complete lease refresh {}s ago · stale"
+                            } else {
+                                "Last complete lease refresh {}s ago"
+                            },
+                            &[&age],
                         ),
                     );
                 }
                 let busy = self.busy();
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("Refresh static leases").clicked() {
+                        if ui.button(tr("Refresh static leases")).clicked() {
                             self.refresh_static(ui.ctx().clone());
-                        } else if ui.button("Refresh dynamic leases").clicked() {
-                            self.run(ui.ctx().clone(), "Loading dynamic leases…", move || {
+                        } else if ui.button(tr("Refresh dynamic leases")).clicked() {
+                            self.run(ui.ctx().clone(), tr("Loading dynamic leases…"), move || {
                                 session.dynamic_leases().map(Reply::Dynamic)
                             });
                         }
                     })
                 });
             } else {
-                ui.label(RichText::new("Not signed in to an appliance.").color(style::MUTED));
+                ui.label(RichText::new(tr("Not signed in to an appliance.")).color(style::MUTED));
                 if ui
-                    .add(style::primary_button("Open connection settings"))
+                    .add(style::primary_button(tr("Open connection settings")))
                     .clicked()
                 {
                     self.open_settings = true;
@@ -677,7 +684,7 @@ impl Appliance {
                     } else {
                         format!("export_static_{}.csv", vlan.aliases[1].to_lowercase())
                     };
-                    if ui.button(format!("Export {label} CSV…")).clicked()
+                    if ui.button(trf("Export {} CSV…", &[&label])).clicked()
                         && let Some(path) = rfd::FileDialog::new().set_file_name(file).save_file()
                     {
                         let result = (|| -> Result<(), csv::Error> {
@@ -692,7 +699,7 @@ impl Appliance {
                         })();
                         self.message = result.map_or_else(
                             |e| e.to_string(),
-                            |()| format!("Exported {label} reservations."),
+                            |()| trf("Exported {} reservations.", &[&label]),
                         );
                     }
                 }
@@ -702,7 +709,7 @@ impl Appliance {
             ui.label(&self.message);
         }
         if !self.activity.is_empty() {
-            ui.collapsing("Lease operation history", |ui| {
+            ui.collapsing(tr("Lease operation history"), |ui| {
                 for entry in self.activity.iter().rev() {
                     ui.label(entry);
                 }
@@ -713,9 +720,9 @@ impl Appliance {
             return;
         }
         ui.add_space(style::SPACE_MD);
-        style::section(ui, "Dynamic leases");
+        style::section(ui, tr("Dynamic leases"));
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.filter, 0, "All interfaces");
+            ui.selectable_value(&mut self.filter, 0, tr("All interfaces"));
             for (i, vlan) in VLANS.iter().enumerate() {
                 ui.selectable_value(&mut self.filter, i + 1, vlan.label);
             }
@@ -725,7 +732,7 @@ impl Appliance {
             .iter()
             .filter(|r| self.filter == 0 || r.iface == VLANS[self.filter - 1].label)
             .collect();
-        if ui.button("Export displayed dynamic leases…").clicked()
+        if ui.button(tr("Export displayed dynamic leases…")).clicked()
             && let Some(path) = rfd::FileDialog::new()
                 .set_file_name("export_dynamic.csv")
                 .save_file()
@@ -762,7 +769,7 @@ impl Appliance {
                 Ok(())
             })();
             self.message =
-                result.map_or_else(|e| e.to_string(), |()| "Exported dynamic leases.".into());
+                result.map_or_else(|e| e.to_string(), |()| tr("Exported dynamic leases.").into());
         }
         let mut selected = None;
         egui::ScrollArea::horizontal()
@@ -781,15 +788,15 @@ impl Appliance {
                     .column(Column::initial(140.0))
                     .header(style::HEADER_HEIGHT, |mut row| {
                         for label in [
-                            "Move",
-                            "Interface",
-                            "Hostname",
-                            "MAC",
+                            tr("Move"),
+                            tr("Interface"),
+                            tr("Hostname"),
+                            tr("MAC"),
                             "IP",
-                            "Status",
-                            "Online",
-                            "Start",
-                            "End",
+                            tr("Status"),
+                            tr("Online"),
+                            tr("Start"),
+                            tr("End"),
                         ] {
                             row.col(|ui| {
                                 style::header_text(ui, label);
@@ -805,14 +812,14 @@ impl Appliance {
                                     if ui
                                         .add_enabled(
                                             self.batch_destination().is_some(),
-                                            egui::Button::new("Move…"),
+                                            egui::Button::new(tr("Move…")),
                                         )
                                         .clicked()
                                     {
                                         selected = draft.clone();
                                     }
                                 } else {
-                                    ui.label("No");
+                                    ui.label(tr("No"));
                                 }
                             });
                             row.col(|ui| {
@@ -828,16 +835,16 @@ impl Appliance {
                                             let mac = l.mac.eq_ignore_ascii_case(&r.mac);
                                             let ip = address == Some(l.ip);
                                             if mac && ip {
-                                                badges = vec!["Exists"];
+                                                badges = vec![tr("Exists")];
                                                 break;
                                             }
                                             for (matched, label) in [
-                                                (ip, "IP taken"),
-                                                (mac, "MAC taken"),
+                                                (ip, tr("IP taken")),
+                                                (mac, tr("MAC taken")),
                                                 (
                                                     !l.name.is_empty()
                                                         && l.name.eq_ignore_ascii_case(&r.name),
-                                                    "Name taken",
+                                                    tr("Name taken"),
                                                 ),
                                             ] {
                                                 if matched && !badges.contains(&label) {
@@ -855,7 +862,7 @@ impl Appliance {
                                 r.mac.as_str(),
                                 &r.ip,
                                 &r.status,
-                                if r.online { "Yes" } else { "No" },
+                                if r.online { tr("Yes") } else { tr("No") },
                                 &r.start,
                                 &r.end,
                             ] {
@@ -869,7 +876,7 @@ impl Appliance {
         if let (Some(draft), Some(session)) = (selected, self.session.clone()) {
             self.run(
                 ui.ctx().clone(),
-                "Checking current static reservations…",
+                tr("Checking current static reservations…"),
                 move || Ok(Reply::Inspect(draft, session.reservation_snapshot()?)),
             );
         }

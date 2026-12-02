@@ -4,6 +4,8 @@ use crate::style::{self, Kind, MUTED, card};
 use eframe::egui::{self, Color32, RichText, Ui};
 use egui_extras::Column;
 use std::fs;
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 fn kind(s: Status) -> Kind {
     match s {
@@ -153,22 +155,22 @@ impl Workspace {
         };
         let caption = source
             .as_ref()
-            .map(|s| format!("{}  ·  {} leases", s.label, s.rows.len()))
-            .unwrap_or_else(|| "Awaiting CSV".into());
+            .map(|s| trf("{}  ·  {} leases", &[&s.label, &s.rows.len()]))
+            .unwrap_or_else(|| tr("Awaiting CSV").into());
         card(ui, |ui| {
             style::section(
                 ui,
                 if incoming {
-                    "Incoming inventory"
+                    tr("Incoming inventory")
                 } else {
-                    "Current reservations"
+                    tr("Current reservations")
                 },
             );
 
             ui.add(egui::Label::new(RichText::new(caption).color(MUTED)).truncate());
             ui.add_space(5.0);
             ui.horizontal(|ui| {
-                if ui.button("Open CSV…").clicked()
+                if ui.button(tr("Open CSV…")).clicked()
                     && let Some(path) = rfd::FileDialog::new()
                         .add_filter("Lease CSV", &["csv", "txt"])
                         .pick_file()
@@ -185,7 +187,7 @@ impl Workspace {
                         self.error = e;
                     }
                 }
-                if ui.button("Paste…").clicked() {
+                if ui.button(tr("Paste…")).clicked() {
                     self.paste = Some(Paste {
                         incoming,
                         text: String::new(),
@@ -195,7 +197,7 @@ impl Workspace {
                 if !incoming
                     && appliance.session().is_some()
                     && ui
-                        .add_enabled(!appliance.busy(), egui::Button::new("Refresh from appliance"))
+                        .add_enabled(!appliance.busy(), egui::Button::new(tr("Refresh from appliance")))
                         .clicked()
                 {
                     appliance.refresh_static(ui.ctx().clone());
@@ -207,8 +209,8 @@ impl Workspace {
     pub fn show(&mut self, ui: &mut Ui, appliance: &mut crate::appliance::Appliance) {
         style::page_header(
             ui,
-            "Inventory sync",
-            "Compare your inventory CSV with the reservations on the appliance, review the differences and apply them as one batch.",
+            tr("Inventory sync"),
+            tr("Compare your inventory CSV with the reservations on the appliance, review the differences and apply them as one batch."),
         );
         if appliance.session().is_none() {
             ui.label(RichText::new(appliance.connection_status()).color(MUTED));
@@ -236,15 +238,15 @@ impl Workspace {
         let issues = &self.ignored[self.network];
         let count = issues.iter().map(Vec::len).sum::<usize>();
         if count > 0 {
-            ui.collapsing(format!("{count} ignored CSV rows"), |ui| {
+            ui.collapsing(trf("{} ignored CSV rows", &[&count]), |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(160.0)
                     .show(ui, |ui| {
                         for (label, lines) in
-                            ["Incoming inventory", "Current reservations"].iter().zip(issues)
+                            [tr("Incoming inventory"), tr("Current reservations")].iter().zip(issues)
                         {
                             if !lines.is_empty() {
-                                ui.strong(*label);
+                                ui.strong(tr(label));
                             }
                             for line in lines {
                                 ui.label(line);
@@ -254,7 +256,7 @@ impl Workspace {
             });
             ui.checkbox(
                 &mut self.acknowledged[self.network],
-                "I reviewed the ignored rows. Continue with valid leases.",
+                tr("I reviewed the ignored rows. Continue with valid leases."),
             );
         }
         let mut selected = None;
@@ -266,7 +268,7 @@ impl Workspace {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{count}  {}", status.label()))
+                                RichText::new(format!("{count}  {}", tr(status.label())))
                                     .color(tint(status)),
                             )
                             .selected(self.filter == Some(status)),
@@ -297,28 +299,28 @@ impl Workspace {
                     book.incoming.is_some()
                         && book.existing.is_some()
                         && (count == 0 || self.acknowledged[self.network]),
-                    style::primary_button("Review batch…"),
+                    style::primary_button(tr("Review batch…")),
                 )
                 .clicked()
             {
                 self.bulk = Some(crate::bulk::Review::new(book, self.network));
             }
-            style::section(ui, "Lease review");
-            ui.label(RichText::new(format!("{} rows", self.visible.len())).color(MUTED));
+            style::section(ui, tr("Lease review"));
+            ui.label(RichText::new(trf("{} rows", &[&self.visible.len()])).color(MUTED));
         });
         ui.horizontal_wrapped(|ui| {
             let changed = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.query)
                         .desired_width(220.0)
-                        .hint_text("Search name, IP or MAC"),
+                        .hint_text(tr("Search name, IP or MAC")),
                 )
                 .changed();
             let previous = self.filter;
             egui::ComboBox::from_id_salt("status")
-                .selected_text(self.filter.map_or("All statuses", Status::label))
+                .selected_text(tr(self.filter.map_or(tr("All statuses"), Status::label)))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.filter, None, "All statuses");
+                    ui.selectable_value(&mut self.filter, None, tr("All statuses"));
                     for s in [
                         Status::Added,
                         Status::Conflict,
@@ -334,7 +336,7 @@ impl Workspace {
             if ui
                 .add_enabled(
                     !self.visible.is_empty(),
-                    egui::Button::new("Export review…"),
+                    egui::Button::new(tr("Export review…")),
                 )
                 .clicked()
                 && let Some(path) = rfd::FileDialog::new()
@@ -360,7 +362,7 @@ impl Workspace {
                     Ok(())
                 })();
                 if let Err(e) = result {
-                    self.error = format!("Export failed: {e}");
+                    self.error = trf("Export failed: {}", &[&e]);
                 }
             }
             if changed || previous != self.filter {
@@ -385,9 +387,9 @@ impl Workspace {
             style::empty_state(
                 ui,
                 if self.books[self.network].entries.is_empty() {
-                    "Open or paste a lease CSV to start review."
+                    tr("Open or paste a lease CSV to start review.")
                 } else {
-                    "No leases match these filters."
+                    tr("No leases match these filters.")
                 },
             );
         } else {
@@ -400,22 +402,22 @@ impl Workspace {
                 .column(Column::initial(100.0))
                 .header(style::HEADER_HEIGHT, |mut row| {
                     row.col(|ui| {
-                        style::header_text(ui, "Device");
+                        style::header_text(ui, tr("Device"));
                     });
                     row.col(|ui| {
                         flip = ui
                             .button(if self.descending {
-                                "IP descending"
+                                tr("IP descending")
                             } else {
-                                "IP ascending"
+                                tr("IP ascending")
                             })
                             .clicked();
                     });
                     row.col(|ui| {
-                        style::header_text(ui, "MAC address");
+                        style::header_text(ui, tr("MAC address"));
                     });
                     row.col(|ui| {
-                        style::header_text(ui, "Status");
+                        style::header_text(ui, tr("Status"));
                     });
                 })
                 .body(|body| {
@@ -447,13 +449,13 @@ impl Workspace {
         if let Some(mut paste) = self.paste.take() {
             let mut keep = true;
             let done = egui::Window::new(if paste.incoming {
-                "Paste incoming inventory"
+                tr("Paste incoming inventory")
             } else {
-                "Paste existing export"
+                tr("Paste existing export")
             })
             .open(&mut keep)
             .show(&ctx, |ui| {
-                ui.label("Semicolon-separated CSV with Name, IP and MAC columns.");
+                ui.label(tr("Semicolon-separated CSV with Name, IP and MAC columns."));
                 ui.add(
                     egui::TextEdit::multiline(&mut paste.text)
                         .desired_rows(9)
@@ -462,8 +464,8 @@ impl Workspace {
                 if !paste.error.is_empty() {
                     style::error_banner(ui, &paste.error);
                 }
-                if ui.add(style::primary_button("Import rows")).clicked() {
-                    match self.import(paste.incoming, "Pasted CSV".into(), &paste.text) {
+                if ui.add(style::primary_button(tr("Import rows"))).clicked() {
+                    match self.import(paste.incoming, tr("Pasted CSV").into(), &paste.text) {
                         Ok(()) => return true,
                         Err(e) => paste.error = e,
                     }
@@ -479,7 +481,7 @@ impl Workspace {
         if let Some(index) = self.detail {
             let entry = &self.books[self.network].entries[index];
             let mut keep = true;
-            egui::Window::new("Lease details")
+            egui::Window::new(tr("Lease details"))
                 .open(&mut keep)
                 .show(&ctx, |ui| {
                     let display = |ui: &mut Ui, lease: &Lease| {
@@ -490,7 +492,7 @@ impl Workspace {
                     display(ui, &entry.lease);
                     if !entry.existing.is_empty() {
                         ui.separator();
-                        ui.label("Matching records in existing export");
+                        ui.label(tr("Matching records in existing export"));
                         for lease in &entry.existing {
                             display(ui, lease);
                         }

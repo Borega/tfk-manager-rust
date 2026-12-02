@@ -25,6 +25,8 @@ use style::{Kind, MINT, MUTED, PANEL, SIDEBAR};
 use workspace::Workspace;
 
 use eframe::egui;
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -71,13 +73,13 @@ impl Desktop {
             let (kind, text) = match self.appliance.session() {
                 Some(backend::Backend::Direct(_)) => (
                     Kind::Success,
-                    format!("Direct · {}", self.appliance.active_address),
+                    trf("Direct · {}", &[&self.appliance.active_address]),
                 ),
                 Some(backend::Backend::Delegated(_)) => (
                     Kind::Success,
-                    format!("Delegated · {}", self.appliance.active_address),
+                    trf("Delegated · {}", &[&self.appliance.active_address]),
                 ),
-                None => (Kind::Neutral, "Local workspace".to_owned()),
+                None => (Kind::Neutral, tr("Local workspace").to_owned()),
             };
             style::status_chip(ui, kind, &text);
             if let Some(stream) = self.firewall.stream_status() {
@@ -86,13 +88,13 @@ impl Desktop {
                 } else {
                     Kind::Warning
                 };
-                style::status_chip(ui, kind, &format!("Firewall stream · {stream}"));
+                style::status_chip(ui, kind, &trf("Firewall stream · {}", &[&tr(stream)]));
             }
             if let Some((label, usage)) = self.appliance.pools.fullest()
                 && style::status_chip(
                     ui,
                     usage.kind(),
-                    &i18n::trf("{} {}% full", &[&label, &usage.percent()]),
+                    &trf("{} {}% full", &[&label, &usage.percent()]),
                 )
                 .interact(egui::Sense::click())
                 .clicked()
@@ -111,9 +113,9 @@ impl Desktop {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).color(MUTED));
                 if self.update.installing() {
-                    style::status_chip(ui, Kind::Warning, "Installing update…");
+                    style::status_chip(ui, Kind::Warning, tr("Installing update…"));
                 } else if self.update.available()
-                    && ui.add(style::primary_button("Update available")).clicked()
+                    && ui.add(style::primary_button(tr("Update available"))).clicked()
                 {
                     self.page = Page::Settings;
                 }
@@ -137,7 +139,7 @@ impl Desktop {
             ui.label(RichText::new("TFK Manager").size(17.0).strong());
         });
         ui.add_space(style::SPACE_XL);
-        ui.label(RichText::new("WORKSPACE").small().strong().color(MUTED));
+        ui.label(RichText::new(tr("WORKSPACE")).small().strong().color(MUTED));
         ui.add_space(style::SPACE_XS);
         ui.spacing_mut().item_spacing.y = 2.0;
         for (page, name) in [
@@ -151,7 +153,7 @@ impl Desktop {
             (Page::Settings, "Settings"),
         ] {
             let active = self.page == page;
-            let button = egui::Button::selectable(active, name)
+            let button = egui::Button::selectable(active, tr(name))
                 .min_size(egui::vec2(ui.available_width(), 34.0));
             let response = ui.add_enabled(!self.update.installing(), button);
             if active {
