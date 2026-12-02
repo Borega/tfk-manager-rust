@@ -26,9 +26,14 @@ In **OPNsense → Dynamic leases**, select **Move…** for a supported VLAN. Rev
 - **System log** checks which OPNsense log files the account can read (system, dhcpd, filter, resolver, audit and more), greys out the rest, and reads them page by page with severity and search filters, auto-refresh and semicolon CSV export. The filter and firewall logs are searched within the loaded page, because a search on the appliance scans the whole file and times out. Direct connection only.
 
 - **Firewall log** starts or stops the authenticated live stream. Delegated mode uses the server's firewall snapshot operation. Filter by action or search the most recent 500 events.
-- **Network activity** shows the Grünes Netz address range, current and peak usage, and the distribution of firewall actions. With a delegated session it can load a historical dashboard and source freshness for the last day, week or month.
+- **Address pool usage** (top of Live leases and on Network activity, plus a status-bar chip) shows for each VLAN how many addresses of the configured range are in use, split into static reservations, active dynamic leases and free addresses. It flags reserved addresses that the DHCP server hands out dynamically to another device, and keeps the all-time peak with its date. Every change is appended to `usage.csv` in the app data folder; "Export usage history…" saves it as evidence that a range is full. Peaks only cover times the app refreshed leases. Set the ranges under "Address ranges"; an older Grünes Netz range is picked up automatically.
+- **Network activity** shows the distribution of firewall actions. With a delegated session it can load a historical dashboard and source freshness for the last day, week or month.
 - **Run history** loads the original application's run records and native operation results. New records are written to the native application's data directory.
 - Network activity refreshes leases automatically. The OPNsense screen also offers background refresh. Failed reads and stalled firewall streams retry with backoff.
+
+## Language
+
+The interface is German by default; switch to English under Settings → Language. Translations live in `src/de.txt` (`English<TAB>German`). A test fails if any `tr("…")`/`trf("…")` text has no German entry. VLAN names, CSV headers and text returned by OPNsense stay unchanged.
 
 ## Verification and release
 
