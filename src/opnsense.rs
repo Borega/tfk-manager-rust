@@ -12,6 +12,8 @@ use std::{
     },
     time::Duration,
 };
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 pub struct Vlan {
     pub label: &'static str,
@@ -46,11 +48,10 @@ pub enum LoginError {
 impl std::fmt::Display for LoginError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Untrusted(_, der) => write!(
-                f,
+            Self::Untrusted(_, der) => f.write_str(&trf(
                 "Untrusted certificate, SHA-256 fingerprint {}",
-                crate::pin::fingerprint(der)
-            ),
+                &[&crate::pin::fingerprint(der)],
+            )),
             Self::Failed(msg) => f.write_str(msg),
         }
     }
@@ -100,11 +101,11 @@ fn looks_expired(status: reqwest::StatusCode, content_type: Option<&reqwest::hea
 /// The raw text is checked because `Url::port()` also hides an explicit default `:443`.
 pub fn normalize_origin(address: &str) -> Result<Url, String> {
     let address = address.trim();
-    let mut base = Url::parse(address).map_err(|_| "Enter the HTTPS address of the appliance.")?;
+    let mut base = Url::parse(address).map_err(|_| tr("Enter the HTTPS address of the appliance."))?;
     if base.scheme() != "https"
         && !(cfg!(test) && base.scheme() == "http" && base.host_str() == Some("127.0.0.1"))
     {
-        return Err("The appliance address must use HTTPS.".into());
+        return Err(tr("The appliance address must use HTTPS.").into());
     }
     if !base.username().is_empty()
         || base.password().is_some()
@@ -112,12 +113,12 @@ pub fn normalize_origin(address: &str) -> Result<Url, String> {
         || base.query().is_some()
         || base.fragment().is_some()
     {
-        return Err("Enter the appliance origin, including its port.".into());
+        return Err(tr("Enter the appliance origin, including its port.").into());
     }
     let authority = address.split_once("://").map_or("", |(_, rest)| rest);
     let host_port = authority.split('/').next().unwrap_or_default();
     if !host_port.rsplit(']').next().unwrap_or_default().contains(':') {
-        base.set_port(Some(81)).map_err(|()| "Invalid appliance address.")?;
+        base.set_port(Some(81)).map_err(|()| tr("Invalid appliance address."))?;
     }
     Ok(base)
 }
@@ -140,7 +141,7 @@ fn csrf_token(html: &str) -> Option<String> {
     })
 }
 fn error(e: reqwest::Error) -> String {
-    format!("OPNsense request failed: {}", e.without_url())
+    trf("OPNsense request failed: {}", &[&e.without_url()])
 }
 
 impl Session {
@@ -318,7 +319,7 @@ impl Session {
             return Ok(());
         }
         let fresh = Self::authenticate(&c.address, &c.user, &c.password, c.ca.as_deref(), &c.cookies)
-            .map_err(|_| EXPIRED)?;
+            .map_err(|_| tr(EXPIRED))?;
         let mut live = self.live.lock().unwrap();
         std::mem::swap(&mut *live, &mut fresh.live.lock().unwrap());
         live.generation = seen + 1;
@@ -351,7 +352,7 @@ impl Session {
             self.relogin(seen)?;
             response = self.request(reqwest::Method::GET, path).send().map_err(error)?;
             if looks_expired(response.status(), response.headers().get("content-type")) {
-                return Err(EXPIRED.into());
+                return Err(tr(EXPIRED).into());
             }
         }
         response
@@ -428,7 +429,7 @@ impl Session {
         if looks_expired(status, response.headers().get("content-type")) {
             self.expired.store(true, Ordering::Release);
             return Err(WriteFailure::Uncertain(
-                "Session expired during the write. Refresh leases to verify the result.".into(),
+                tr("Session expired during the write. Refresh leases to verify the result.").into(),
             ));
         }
         let data: Value = response.json().map_err(|_| {
@@ -721,7 +722,7 @@ impl Session {
             self.relogin(seen)?;
             response = send()?;
             if looks_expired(response.status(), response.headers().get("content-type")) {
-                return Err(EXPIRED.into());
+                return Err(tr(EXPIRED).into());
             }
         }
         response

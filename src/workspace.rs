@@ -330,7 +330,7 @@ impl Workspace {
                         Status::Incoming,
                         Status::Existing,
                     ] {
-                        ui.selectable_value(&mut self.filter, Some(s), s.label());
+                        ui.selectable_value(&mut self.filter, Some(s), tr(s.label()));
                     }
                 });
             if ui
@@ -436,7 +436,7 @@ impl Workspace {
                             ui.monospace(&entry.lease.mac);
                         });
                         row.col(|ui| {
-                            style::status_chip(ui, kind(entry.status), entry.status.label());
+                            style::status_chip(ui, kind(entry.status), tr(entry.status.label()));
                         });
                     })
                 });
@@ -488,7 +488,7 @@ impl Workspace {
                         ui.strong(lease.label());
                         ui.monospace(format!("{}   {}", lease.ip, lease.mac));
                     };
-                    style::status_chip(ui, kind(entry.status), entry.status.label());
+                    style::status_chip(ui, kind(entry.status), tr(entry.status.label()));
                     display(ui, &entry.lease);
                     if !entry.existing.is_empty() {
                         ui.separator();

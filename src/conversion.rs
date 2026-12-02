@@ -3,6 +3,8 @@ use crate::{
     opnsense::{Dynamic, VLANS},
 };
 use std::{collections::HashSet, net::Ipv4Addr};
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 pub struct Snapshot {
     pub managed: [Vec<Lease>; VLANS.len()],
@@ -63,10 +65,10 @@ impl Draft {
     pub fn lease(&self) -> Result<Lease, String> {
         let name = self.name.trim();
         if name.is_empty() {
-            return Err("Enter a hostname.".into());
+            return Err(tr("Enter a hostname.").into());
         }
         if !valid_mac(&self.mac) {
-            return Err("Invalid dynamic MAC address.".into());
+            return Err(tr("Invalid dynamic MAC address.").into());
         }
         Ok(Lease {
             name: name.into(),
@@ -74,7 +76,7 @@ impl Draft {
                 .ip
                 .trim()
                 .parse()
-                .map_err(|_| "Enter a valid IPv4 address.")?,
+                .map_err(|_| tr("Enter a valid IPv4 address."))?,
             mac: self.mac.clone(),
         })
     }
@@ -166,7 +168,7 @@ pub fn prepare(draft: &Draft, action: &Action, snapshot: &Snapshot) -> Result<Ch
         Action::Add => {
             if review.target().is_some() {
                 return Err(
-                    "A static reservation conflicts with this lease. Review the current values."
+                    tr("A static reservation conflicts with this lease. Review the current values.")
                         .into(),
                 );
             }
@@ -174,14 +176,14 @@ pub fn prepare(draft: &Draft, action: &Action, snapshot: &Snapshot) -> Result<Ch
         }
         Action::Update(old) => {
             if !draft.update_ip && !draft.update_mac {
-                return Err("Select IP or MAC to update.".into());
+                return Err(tr("Select IP or MAC to update.").into());
             }
             if !snapshot.managed[draft.network].contains(old)
                 || review.target() != Some(old)
                 || !valid_mac(&old.mac)
             {
                 return Err(
-                    "The selected static reservation has changed or belongs to another interface."
+                    tr("The selected static reservation has changed or belongs to another interface.")
                         .into(),
                 );
             }
@@ -197,7 +199,7 @@ pub fn prepare(draft: &Draft, action: &Action, snapshot: &Snapshot) -> Result<Ch
                     && ((lease.ip != old.ip && row.ip == lease.ip)
                         || (!same_mac(&lease.mac, &old.mac) && same_mac(&lease.mac, &row.mac)))
             }) {
-                return Err("Another static reservation owns a selected value.".into());
+                return Err(tr("Another static reservation owns a selected value.").into());
             }
             ("update_static_lease", "Updated", Some(&old.mac))
         }

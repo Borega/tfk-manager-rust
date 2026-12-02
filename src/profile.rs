@@ -1,6 +1,8 @@
 use reqwest::Url;
 use serde_json::Value;
 use std::path::PathBuf;
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 pub struct Saved {
     pub address: String,
@@ -67,7 +69,7 @@ impl Saved {
     pub fn password(&self) -> Result<String, String> {
         self.entry()
             .and_then(|e| e.get_password())
-            .map_err(|_| "Saved OPNsense password unavailable in the OS credential store.".into())
+            .map_err(|_| tr("Saved OPNsense password unavailable in the OS credential store.").into())
     }
 }
 pub fn pin_file(base: &Url) -> Option<PathBuf> {
@@ -117,7 +119,7 @@ fn read(relative: &str) -> Option<Value> {
 }
 pub fn write(file: &str, v: &Value) -> Result<(), String> {
     let dir = dirs::data_dir()
-        .ok_or("No application data directory")?
+        .ok_or(tr("No application data directory"))?
         .join("tfk-manager-native");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
@@ -157,7 +159,7 @@ pub fn read_own(file: &str) -> Option<Value> {
 pub fn append_own(file: &str, header: &str, text: &str) -> Result<(), String> {
     use std::io::Write;
     let dir = dirs::data_dir()
-        .ok_or("No application data directory")?
+        .ok_or(tr("No application data directory"))?
         .join("tfk-manager-native");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(file);
@@ -175,7 +177,7 @@ pub fn append_own(file: &str, header: &str, text: &str) -> Result<(), String> {
 pub fn record_history(text: &str) -> Result<(), String> {
     use std::io::Write;
     let dir = dirs::data_dir()
-        .ok_or("No application data directory")?
+        .ok_or(tr("No application data directory"))?
         .join("tfk-manager-native");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut f = std::fs::OpenOptions::new()

@@ -10,6 +10,8 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 pub struct ServerAnalysis {
     pub dashboard: Value,
@@ -41,11 +43,11 @@ fn tokens(v: &Value) -> Result<Tokens, String> {
     Ok(Tokens {
         access: v["accessToken"]
             .as_str()
-            .ok_or("Missing access token")?
+            .ok_or(tr("Missing access token"))?
             .into(),
         refresh: v["refreshToken"]
             .as_str()
-            .ok_or("Missing refresh token")?
+            .ok_or(tr("Missing refresh token"))?
             .into(),
     })
 }
@@ -65,12 +67,12 @@ fn canonical(v: &Value) -> String {
 }
 impl Proxy {
     fn connection(url: &str) -> Result<(Url, Client), String> {
-        let base = Url::parse(url.trim()).map_err(|_| "Invalid server URL")?;
+        let base = Url::parse(url.trim()).map_err(|_| tr("Invalid server URL"))?;
         if base.scheme() != "https"
             && !(base.scheme() == "http"
                 && matches!(base.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
         {
-            return Err("Use HTTPS or a local server.".into());
+            return Err(tr("Use HTTPS or a local server.").into());
         }
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -93,7 +95,7 @@ impl Proxy {
             .send()
             .and_then(|r| r.error_for_status())
             .map_err(|e| e.without_url().to_string())?;
-        let v: Value = resp.json().map_err(|_| "Invalid server login response")?;
+        let v: Value = resp.json().map_err(|_| tr("Invalid server login response"))?;
         Ok(Self {
             base,
             client,
@@ -135,7 +137,7 @@ impl Proxy {
         let (base, client) = Self::connection(url)?;
         let value = Self::credential(&base, user)?
             .get_password()
-            .map_err(|_| "Saved server credentials unavailable. Sign in again.")?;
+            .map_err(|_| tr("Saved server credentials unavailable. Sign in again."))?;
         let data: Value = serde_json::from_str(&value).map_err(|_| "Invalid saved session")?;
         let proxy = Self {
             base,
@@ -146,14 +148,14 @@ impl Proxy {
             secret: Arc::new(
                 data["secret"]
                     .as_str()
-                    .ok_or("Missing saved secret")?
+                    .ok_or(tr("Missing saved secret"))?
                     .into(),
             ),
             tokens: Arc::new(Mutex::new(Tokens {
                 access: String::new(),
                 refresh: data["refresh"]
                     .as_str()
-                    .ok_or("Missing saved refresh token")?
+                    .ok_or(tr("Missing saved refresh token"))?
                     .into(),
             })),
         };
@@ -170,7 +172,7 @@ impl Proxy {
                 .send()
                 .and_then(|r| r.error_for_status())
                 .and_then(|r| r.json())
-                .map_err(|_| "Server session expired.")?;
+                .map_err(|_| tr("Server session expired."))?;
             *saved = tokens(&v)?;
             if let Some(user) = &self.saved_user {
                 self.persist(user, &saved)?;
@@ -197,7 +199,7 @@ impl Proxy {
                 .and_then(|r| r.json())
                 .map_err(|e| e.without_url().to_string());
         }
-        Err("Server session expired.".into())
+        Err(tr("Server session expired.").into())
     }
     pub fn analysis(&self, hours: i64) -> Result<ServerAnalysis, String> {
         let end = chrono::Utc::now();
@@ -239,11 +241,11 @@ impl Proxy {
             let token = self.tokens.lock().unwrap().access.clone();
             let res=self.client.post(self.base.join("/api/proxy/execute").unwrap()).bearer_auth(&token)
                 .header("X-Proxy-Signature",signature).json(&json!({"operation":op,"payload":payload,"requestNonce":nonce,"requestTimestamp":stamp,"requestAudience":audience}))
-                .send().map_err(|_|Uncertain("No server response. Verify current state.".into()))?;
+                .send().map_err(|_|Uncertain(tr("No server response. Verify current state.").into()))?;
             let status = res.status();
             let data: Value = res
                 .json()
-                .map_err(|_| Uncertain("Invalid server response.".into()))?;
+                .map_err(|_| Uncertain(tr("Invalid server response.").into()))?;
             // Only replay a request rejected by the server's own access-token check.
             if status.as_u16() == 401
                 && attempt == 0
@@ -272,12 +274,12 @@ impl Proxy {
                 || data["result"]["ok"] != true
             {
                 return Err(Uncertain(
-                    "Unrecognized delegated operation response.".into(),
+                    tr("Unrecognized delegated operation response.").into(),
                 ));
             }
             return Ok(data["result"].clone());
         }
-        Err(Rejected("Server session expired.".into()))
+        Err(Rejected(tr("Server session expired.").into()))
     }
 }
 
@@ -306,7 +308,7 @@ impl Backend {
                 };
                 for row in v["rows"]
                     .as_array()
-                    .ok_or("Missing delegated static lease rows.")?
+                    .ok_or(tr("Missing delegated static lease rows."))?
                 {
                     let iface = row["iface"].as_str().unwrap_or("");
                     let managed = VLANS
@@ -320,8 +322,8 @@ impl Backend {
                     }
                     let lease = Lease {
                         name: row["hostname"].as_str().unwrap_or("").into(),
-                        ip: ip.map_err(|_| "Invalid lease IP")?,
-                        mac: mac.ok_or("Missing MAC")?.to_ascii_uppercase(),
+                        ip: ip.map_err(|_| tr("Invalid lease IP"))?,
+                        mac: mac.ok_or(tr("Missing MAC"))?.to_ascii_uppercase(),
                     };
                     match managed {
                         Some(i) => snap.managed[i].push(lease),
@@ -347,7 +349,7 @@ impl Backend {
             Self::Delegated(p) => {
                 if !p.admin {
                     return Err(WriteFailure::Rejected(
-                        "An admin server session is required.".into(),
+                        tr("An admin server session is required.").into(),
                     ));
                 }
                 let op = match (c.path, from_dynamic) {
@@ -356,16 +358,16 @@ impl Backend {
                     ("add_static_lease", false) => "addStaticLease",
                     ("update_static_lease", false) => "updateStaticLease",
                     ("del_static_lease", false) => "deleteStaticLease",
-                    _ => return Err(WriteFailure::Rejected("Unknown lease operation.".into())),
+                    _ => return Err(WriteFailure::Rejected(tr("Unknown lease operation.").into())),
                 };
                 let mut payload = c.payload();
                 let iface = payload.as_object_mut().unwrap().remove("if").unwrap();
                 // The delegated server only manages Grünes Netz and BYOD.
                 let Some(vlan) = VLANS[..2].iter().find(|v| iface == v.iface) else {
                     return Err(WriteFailure::Rejected(if iface == VLANS[2].iface {
-                        "Peripherie changes are not supported by the delegated server.".into()
+                        tr("Peripherie changes are not supported by the delegated server.").into()
                     } else {
-                        "Invalid source VLAN.".into()
+                        tr("Invalid source VLAN.").into()
                     }));
                 };
                 payload["iface"] = if from_dynamic { vlan.aliases[1] } else { vlan.iface }.into();

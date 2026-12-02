@@ -5,6 +5,8 @@ use rustls::{
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
 use std::sync::{Arc, Mutex};
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 /// Pinned leaf DER; with a capture slot it records the leaf and aborts the handshake instead.
 #[derive(Debug)]
@@ -83,7 +85,7 @@ pub fn probe(origin: &reqwest::Url) -> Result<Vec<u8>, String> {
         .socket_addrs(|| None)
         .map_err(|e| e.to_string())?
         .first()
-        .ok_or("Unresolved host")?;
+        .ok_or(tr("Unresolved host"))?;
     let mut sock =
         TcpStream::connect_timeout(&addr, Duration::from_secs(10)).map_err(|e| e.to_string())?;
     sock.set_read_timeout(Some(Duration::from_secs(10)))
@@ -102,7 +104,7 @@ pub fn probe(origin: &reqwest::Url) -> Result<Vec<u8>, String> {
     }
     let der = std::mem::take(&mut *seen.lock().unwrap());
     if der.is_empty() {
-        return Err("The appliance sent no certificate.".into());
+        return Err(tr("The appliance sent no certificate.").into());
     }
     Ok(der)
 }

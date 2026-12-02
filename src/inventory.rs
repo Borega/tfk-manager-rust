@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
+#[allow(unused_imports)]
+use crate::i18n::{tr, trf};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Lease {
@@ -29,7 +31,7 @@ pub fn parse(input: &str) -> Result<(Vec<Lease>, Vec<String>), String> {
         headers
             .iter()
             .position(|s| aliases.iter().any(|a| s.eq_ignore_ascii_case(a)))
-            .ok_or_else(|| format!("Missing column: {}", aliases[0]))
+            .ok_or_else(|| trf("Missing column: {}", &[&aliases[0]]))
     };
     let name = column(&["Name", "Geraet"])?;
     let ip = column(&["IP", "IP-Adresse", "IPAdresse"])?;
@@ -52,13 +54,13 @@ pub fn parse(input: &str) -> Result<(Vec<Lease>, Vec<String>), String> {
             .map(|(key, _)| key)
             .collect();
         let problem = if !missing.is_empty() {
-            Some(format!("Missing fields: {}", missing.join(", ")))
+            Some(trf("Missing fields: {}", &[&missing.join(", ")]))
         } else if mac.split(':').count() != 6
             || !mac
                 .split(':')
                 .all(|s| s.len() == 2 && s.bytes().all(|c| c.is_ascii_hexdigit()))
         {
-            Some(format!("Invalid MAC {mac}"))
+            Some(trf("Invalid MAC {}", &[&mac]))
         } else if let Ok(ip) = ip.parse() {
             rows.push(Lease {
                 name: name.into(),
@@ -67,12 +69,12 @@ pub fn parse(input: &str) -> Result<(Vec<Lease>, Vec<String>), String> {
             });
             None
         } else {
-            Some(format!("Invalid IP {ip}"))
+            Some(trf("Invalid IP {}", &[&ip]))
         };
         if let Some(reason) = problem {
-            ignored.push(format!(
-                "Line {line}: {reason}  ({})",
-                row.iter().collect::<Vec<_>>().join(";")
+            ignored.push(trf(
+                "Line {}: {}  ({})",
+                &[&line, &reason, &row.iter().collect::<Vec<_>>().join(";")],
             ));
         }
     }

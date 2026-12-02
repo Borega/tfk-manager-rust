@@ -345,3 +345,51 @@ Check for updates	Nach Updates suchen
 Checking release…	Release wird geprüft…
 Download update, close app and open installer	Update herunterladen, App schließen und Installer öffnen
 Downloading and verifying installer…	Installer wird heruntergeladen und geprüft…
+Enter a hostname.	Hostnamen eingeben.
+Invalid dynamic MAC address.	Ungültige dynamische MAC-Adresse.
+Enter a valid IPv4 address.	Gültige IPv4-Adresse eingeben.
+A static reservation conflicts with this lease. Review the current values.	Eine statische Reservierung steht im Konflikt mit diesem Lease. Aktuelle Werte prüfen.
+Select IP or MAC to update.	IP oder MAC zum Aktualisieren auswählen.
+The selected static reservation has changed or belongs to another interface.	Die ausgewählte statische Reservierung hat sich geändert oder gehört zu einer anderen Schnittstelle.
+Another static reservation owns a selected value.	Eine andere statische Reservierung verwendet einen ausgewählten Wert.
+Incoming	Eingehend
+Existing	Vorhanden
+New	Neu
+Conflict	Konflikt
+Unchanged	Unverändert
+Duplicate	Doppelt
+Existing only	Nur vorhanden
+Missing column: {}	Spalte fehlt: {}
+Missing fields: {}	Felder fehlen: {}
+Invalid MAC {}	Ungültige MAC {}
+Invalid IP {}	Ungültige IP {}
+Line {}: {}  ({})	Zeile {}: {}  ({})
+OPNsense request failed: {}	OPNsense-Anfrage fehlgeschlagen: {}
+Session expired. Sign in again.	Sitzung abgelaufen. Bitte erneut anmelden.
+Enter the HTTPS address of the appliance.	HTTPS-Adresse der Firewall eingeben.
+The appliance address must use HTTPS.	Die Firewall-Adresse muss HTTPS verwenden.
+Enter the appliance origin, including its port.	Firewall-Adresse inklusive Port eingeben.
+Invalid appliance address.	Ungültige Firewall-Adresse.
+Session expired during the write. Refresh leases to verify the result.	Sitzung während des Schreibens abgelaufen. Leases aktualisieren, um das Ergebnis zu prüfen.
+Missing access token	Zugriffstoken fehlt
+Missing refresh token	Aktualisierungstoken fehlt
+Invalid server URL	Ungültige Server-URL
+Use HTTPS or a local server.	HTTPS oder einen lokalen Server verwenden.
+Invalid server login response	Ungültige Anmeldeantwort des Servers
+Saved server credentials unavailable. Sign in again.	Gespeicherte Serverzugangsdaten nicht verfügbar. Bitte erneut anmelden.
+Missing saved secret	Gespeichertes Geheimnis fehlt
+Missing saved refresh token	Gespeichertes Aktualisierungstoken fehlt
+Server session expired.	Serversitzung abgelaufen.
+No server response. Verify current state.	Keine Serverantwort. Aktuellen Zustand prüfen.
+Invalid server response.	Ungültige Serverantwort.
+Unrecognized delegated operation response.	Unbekannte Antwort auf delegierten Vorgang.
+Missing delegated static lease rows.	Delegierte statische Lease-Zeilen fehlen.
+Invalid lease IP	Ungültige Lease-IP
+Missing MAC	MAC fehlt
+An admin server session is required.	Eine Admin-Serversitzung ist erforderlich.
+Unknown lease operation.	Unbekannter Lease-Vorgang.
+Peripherie changes are not supported by the delegated server.	Änderungen an Peripherie werden vom delegierten Server nicht unterstützt.
+Invalid source VLAN.	Ungültiges Quell-VLAN.
+Unresolved host	Host nicht auflösbar
+The appliance sent no certificate.	Die Firewall hat kein Zertifikat gesendet.
+Saved OPNsense password unavailable in the OS credential store.	Gespeichertes OPNsense-Passwort im Anmeldeinformationsspeicher nicht verfügbar.
