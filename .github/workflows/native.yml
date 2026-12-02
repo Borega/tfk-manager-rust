@@ -72,25 +72,17 @@ jobs:
       - name: Build signed update manifest
         working-directory: release
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
         run: |
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' ../Cargo.toml | head -1)
           test "v$version" = "$GITHUB_REF_NAME"
+          test -n "$MINISIGN_SECRET_KEY"
+          sudo apt-get install -y -qq minisign
           jq -n --arg version "$version" --arg win "$(sha256sum TFK-Manager-Setup.exe | cut -d' ' -f1)" --arg mac "$(sha256sum TFK-Manager.pkg | cut -d' ' -f1)" '{version:$version,"TFK-Manager-Setup.exe":$win,"TFK-Manager.pkg":$mac}' > native-update.json
-          npx --yes --package=@tauri-apps/cli@2.10.0 tauri signer sign native-update.json
-          base64 --decode native-update.json.sig > native-update.minisig
-          for asset in TFK-Manager-Setup.exe TFK-Manager.app.tar.gz; do
-            npx --yes --package=@tauri-apps/cli@2.10.0 tauri signer sign "$asset"
-          done
-          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
-          jq -n --arg version "$version" --arg base "$base" --rawfile win TFK-Manager-Setup.exe.sig --rawfile mac TFK-Manager.app.tar.gz.sig '{
-            version:$version,notes:"Install the native Rust client.",pub_date:(now|todateiso8601),
-            platforms:{"windows-x86_64":{url:($base+"/TFK-Manager-Setup.exe"),signature:($win|rtrimstr("\n"))},
-              "darwin-x86_64":{url:($base+"/TFK-Manager.app.tar.gz"),signature:($mac|rtrimstr("\n"))},
-              "darwin-aarch64":{url:($base+"/TFK-Manager.app.tar.gz"),signature:($mac|rtrimstr("\n"))}}
-          }' > latest.json
+          key=$(mktemp) && printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
+          minisign -S -s "$key" -m native-update.json -x native-update.minisig -t "file:native-update.json"
+          rm -f "$key"
       - name: Stage release for publication
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "TFK Manager Native $GITHUB_REF_NAME" release/latest.json release/TFK-Manager-Setup.exe release/TFK-Manager.pkg release/TFK-Manager.app.tar.gz release/native-update.json release/native-update.minisig
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "TFK Manager Native $GITHUB_REF_NAME" release/TFK-Manager-Setup.exe release/TFK-Manager.pkg release/TFK-Manager.app.tar.gz release/native-update.json release/native-update.minisig

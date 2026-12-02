@@ -5,7 +5,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{io::Read, process::Command, sync::mpsc, time::Duration};
 
-const KEY: &str = "RWTGmbX9sMrYmY7h+TgsFkwA/8sq+kF7NnVC9bdckRlZnIUX4bdGXGqX";
+const KEY: &str = "RWQPW6gqyGvJcNjZRyIXnqoF3XP+L0VVWqK8ujo+fTwnDyjUIYbKb7h7";
 const INSTALLER: &str = if cfg!(windows) {
     "TFK-Manager-Setup.exe"
 } else {
@@ -192,7 +192,7 @@ mod tests {
     fn accepts_release_signature_and_rejects_tampering() {
         let manifest =
             br#"{"version":"999.0.0","TFK-Manager.pkg":"mac","TFK-Manager-Setup.exe":"win"}"#;
-        let signature = br#"untrusted comment: signature from tauri secret key
+        let signature = br#"untrusted comment: signature from minisign secret key
 RURn4SIaXEwjQB1DmGyPYvbaJ2gKza7Kj6oTO4XkMM6lKRaxMYXT0NqvzvXdu/Dzz/ZxIpxEQKxq/I+4u8S6ZZMmKx0JfLlUhQc=
 trusted comment: timestamp:1796077571	file:native-update.json
 aahD/ZwKlohTSFpU8ejU1H33TKjunHL0hLFIGa7JWv7Pa3l+/C8byd8lsw5R9hEHQPPIwKQXCdVtDuX8lCYvAw==
