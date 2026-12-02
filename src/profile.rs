@@ -125,7 +125,19 @@ pub fn write(file: &str, v: &Value) -> Result<(), String> {
     tmp.persist(dir.join(file)).map_err(|e| e.to_string())?;
     Ok(())
 }
+/// Grünes Netz range for the live write test; `pools.json` first, then older files.
+#[cfg(test)]
 pub fn green_range() -> (String, String, u64) {
+    if let Some(p) = read_own("pools.json").and_then(|v| v["pools"].get(0).cloned()) {
+        return (
+            p["start"].as_str().unwrap_or("").into(),
+            p["end"].as_str().unwrap_or("").into(),
+            p["peak"].as_u64().unwrap_or_default(),
+        );
+    }
+    legacy_green_range()
+}
+pub fn legacy_green_range() -> (String, String, u64) {
     let v = read("tfk-manager-native/range.json")
         .or_else(|| read("com.soesc.tauri-app/settings.json"))
         .unwrap_or_default();
@@ -134,6 +146,31 @@ pub fn green_range() -> (String, String, u64) {
         v["greenIpRangeEnd"].as_str().unwrap_or("").into(),
         v["greenIpRangePeakUsed"].as_u64().unwrap_or_default(),
     )
+}
+pub fn own_path(file: &str) -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join("tfk-manager-native").join(file)).filter(|p| p.exists())
+}
+pub fn read_own(file: &str) -> Option<Value> {
+    read(&format!("tfk-manager-native/{file}"))
+}
+/// Append text, writing `header` first when the file is new.
+pub fn append_own(file: &str, header: &str, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let dir = dirs::data_dir()
+        .ok_or("No application data directory")?
+        .join("tfk-manager-native");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(file);
+    let new = !path.exists();
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    if new {
+        f.write_all(header.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    f.write_all(text.as_bytes()).map_err(|e| e.to_string())
 }
 pub fn record_history(text: &str) -> Result<(), String> {
     use std::io::Write;

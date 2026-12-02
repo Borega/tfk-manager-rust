@@ -7,9 +7,11 @@ mod backend;
 mod bulk;
 mod conversion;
 mod firewall;
+mod i18n;
 mod inventory;
 mod opnsense;
 mod pin;
+mod pool;
 mod profile;
 mod services;
 mod settings;
@@ -85,6 +87,17 @@ impl Desktop {
                     Kind::Warning
                 };
                 style::status_chip(ui, kind, &format!("Firewall stream · {stream}"));
+            }
+            if let Some((label, usage)) = self.appliance.pools.fullest()
+                && style::status_chip(
+                    ui,
+                    usage.kind(),
+                    &i18n::trf("{} {}% full", &[&label, &usage.percent()]),
+                )
+                .interact(egui::Sense::click())
+                .clicked()
+            {
+                self.page = Page::Appliance;
             }
             if self.appliance.pending.is_some() {
                 ui.spinner();
@@ -163,6 +176,7 @@ impl eframe::App for Desktop {
         self.appliance.poll(&mut self.workspace);
         if self.startup {
             self.startup = false;
+            i18n::load();
             self.update.check_on_startup(ui.ctx().clone());
             self.appliance.restore(ui.ctx().clone());
         }

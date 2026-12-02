@@ -1,77 +1,9 @@
 use crate::appliance::{Appliance, Reply};
 use crate::backend::Backend;
-use crate::opnsense::VLANS;
 use crate::style::{self, card};
 use eframe::egui::{self, RichText, Ui};
 
 impl Appliance {
-    pub(crate) fn update_range(&mut self) {
-        use std::{collections::HashSet, net::Ipv4Addr};
-        self.capacity = 0;
-        let (Ok(start), Ok(end)) = (
-            self.range.0.trim().parse::<Ipv4Addr>(),
-            self.range.1.trim().parse::<Ipv4Addr>(),
-        ) else {
-            return;
-        };
-        let Some(s) = &self.snapshot else {
-            return;
-        };
-        if end < start {
-            return;
-        }
-        self.capacity = u64::from(u32::from(end)) - u64::from(u32::from(start)) + 1;
-        self.used = s.managed[0]
-            .iter()
-            .map(|l| l.ip)
-            .chain(
-                self.dynamic
-                    .iter()
-                    .filter(|l| l.iface == VLANS[0].label)
-                    .filter_map(|l| l.ip.parse().ok()),
-            )
-            .filter(|ip| (start..=end).contains(ip))
-            .collect::<HashSet<_>>()
-            .len() as u64;
-        if self.used > self.range.2 {
-            self.range.2 = self.used;
-            if let Err(e) = self.save_range() {
-                self.message = e;
-            }
-        }
-    }
-    fn save_range(&self) -> Result<(), String> {
-        crate::profile::write(
-            "range.json",
-            &serde_json::json!({"greenIpRangeStart":self.range.0,"greenIpRangeEnd":self.range.1,"greenIpRangePeakUsed":self.range.2}),
-        )
-    }
-    pub fn range_ui(&mut self, ui: &mut Ui) {
-        style::section(ui, "Grünes Netz address usage");
-        if self.capacity > 0 {
-            ui.label(format!(
-                "{} / {} addresses in use · peak {}",
-                self.used, self.capacity, self.range.2
-            ));
-        }
-        ui.collapsing("Address range", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("From");
-                ui.text_edit_singleline(&mut self.range.0);
-                ui.label("To");
-                ui.text_edit_singleline(&mut self.range.1);
-                if ui.button("Save range").clicked() {
-                    self.range.2 = 0;
-                    self.update_range();
-                    self.message = if self.capacity == 0 {
-                        "Check the IPv4 range and load leases.".into()
-                    } else {
-                        self.save_range().err().unwrap_or_default()
-                    };
-                }
-            });
-        });
-    }
     pub fn history_ui(&mut self, ui: &mut Ui) {
         style::page_header(
             ui,
@@ -110,7 +42,7 @@ impl Appliance {
         card(ui, |ui| {
             crate::analysis::show(ui, self.snapshot.as_ref(), &self.dynamic, firewall)
         });
-        card(ui, |ui| self.range_ui(ui));
+        card(ui, |ui| self.pools.ui(ui));
         let Some(Backend::Delegated(p)) = self.session.clone() else {
             return;
         };

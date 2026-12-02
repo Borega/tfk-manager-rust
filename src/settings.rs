@@ -222,7 +222,20 @@ impl Appliance {
                 });
             }
             });
-            card(ui, |ui| self.range_ui(ui));
+            card(ui, |ui| {
+                style::section(ui, crate::i18n::tr("Language"));
+                let mut german = crate::i18n::german();
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut german, true, "Deutsch");
+                    ui.selectable_value(&mut german, false, "English");
+                });
+                if german != crate::i18n::german() {
+                    crate::i18n::set_german(german);
+                    if let Err(e) = crate::i18n::save() {
+                        self.message = e;
+                    }
+                }
+            });
             card(ui, |ui| update.show(ui, self.pending.is_none() && self.draft.is_none()));
         });
     }

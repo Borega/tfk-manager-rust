@@ -55,9 +55,7 @@ pub struct Appliance {
     pub(crate) password: String,
     pub(crate) cookie: String,
     pub(crate) remember: bool,
-    pub(crate) range: (String, String, u64),
-    pub(crate) used: u64,
-    pub(crate) capacity: u64,
+    pub(crate) pools: crate::pool::Pools,
     pub(crate) history: Option<Vec<(String, String)>>,
     pub(crate) delegated: bool,
     pub(crate) proxy_secret: String,
@@ -152,7 +150,7 @@ impl Appliance {
         Reply::Connected(session, leases, dynamic, api_status)
     }
     pub fn restore(&mut self, ctx: egui::Context) {
-        self.range = crate::profile::green_range();
+        self.pools = crate::pool::Pools::load();
         if let Some((address, user, audience)) = crate::profile::saved_server() {
             self.address = address.clone();
             self.user = user.clone();
@@ -431,7 +429,11 @@ impl Appliance {
                 msg
             }
         };
-        self.update_range();
+        // Usage is only evidence after a complete static and dynamic refresh.
+        match (&self.snapshot, self.lease_success) {
+            (Some(s), Some(_)) => self.pools.update(&s.managed, &self.dynamic),
+            _ => self.pools.clear(),
+        }
         if self.batch_cancel.take().is_some() {
             self.progress = None;
             self.batch_log = self.message.clone();
@@ -611,6 +613,7 @@ impl Appliance {
         self.dynamic.clear();
         self.snapshot = None;
         self.activity.clear();
+        self.pools.clear();
         self.message = "Disconnected.".into();
     }
     pub fn show(&mut self, ui: &mut Ui) {
@@ -662,6 +665,9 @@ impl Appliance {
                 }
             }
         });
+        if self.session.is_some() {
+            card(ui, |ui| self.pools.ui(ui));
+        }
         if let Some(snapshot) = &self.snapshot {
             ui.horizontal_wrapped(|ui| {
                 for (i, vlan) in VLANS.iter().enumerate() {
