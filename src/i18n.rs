@@ -22,12 +22,13 @@ pub fn save() -> Result<(), String> {
     crate::profile::write("language.json", &serde_json::json!({"german": german()}))
 }
 
-pub fn tr(en: &'static str) -> &'static str {
+/// Translate display text. Keys come from `de.txt`; unknown text is shown as given.
+pub fn tr(en: &str) -> &str {
     if german() { de(en).unwrap_or(en) } else { en }
 }
 
 /// Translate a template, then fill each `{}` in order.
-pub fn trf(en: &'static str, args: &[&dyn Display]) -> String {
+pub fn trf(en: &str, args: &[&dyn Display]) -> String {
     fill(tr(en), args)
 }
 fn fill(template: &str, args: &[&dyn Display]) -> String {
@@ -43,28 +44,20 @@ fn fill(template: &str, args: &[&dyn Display]) -> String {
     out
 }
 
+/// `English<TAB>German` per line; `#` starts a comment line.
 fn de(en: &str) -> Option<&'static str> {
-    Some(match en {
-        // Pool usage
-        "Address pool usage" => "Auslastung der Adressbereiche",
-        "{} of {} addresses in use ({}%)" => "{} von {} Adressen belegt ({} %)",
-        "{} static · {} dynamic · {} free · range {} – {}" => "{} statisch · {} dynamisch · {} frei · Bereich {} – {}",
-        "{} reserved addresses are handed out dynamically to other devices." => "{} reservierte Adressen werden dynamisch an andere Geräte vergeben.",
-        "All-time peak: {} of {} on {}" => "Höchststand: {} von {} am {}",
-        "Set an address range below and refresh leases to see pool usage." => "Unten einen Adressbereich eintragen und Leases aktualisieren, um die Auslastung zu sehen.",
-        "Peaks cover the times this app refreshed leases since {}." => "Höchststände umfassen die Zeitpunkte, zu denen diese App seit {} Leases aktualisiert hat.",
-        "Export usage history…" => "Auslastungsverlauf exportieren…",
-        "Exported usage history." => "Auslastungsverlauf exportiert.",
-        "No usage recorded yet." => "Noch keine Auslastung aufgezeichnet.",
-        "Address ranges" => "Adressbereiche",
-        "Save ranges" => "Bereiche speichern",
-        "Check the IPv4 range for {}." => "IPv4-Bereich für {} prüfen.",
-        "Ranges saved. Refresh leases to update usage." => "Bereiche gespeichert. Leases aktualisieren, um die Auslastung neu zu berechnen.",
-        "{} {}% full" => "{} zu {} % belegt",
-        // Settings
-        "Language" => "Sprache",
-        _ => return None,
-    })
+    static TABLE: std::sync::OnceLock<std::collections::HashMap<&str, &str>> =
+        std::sync::OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            include_str!("de.txt")
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .filter_map(|l| l.split_once('\t'))
+                .collect()
+        })
+        .get(en)
+        .copied()
 }
 
 #[cfg(test)]

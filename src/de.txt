@@ -1,0 +1,17 @@
+# English<TAB>German. Keys must match the English text passed to tr()/trf() exactly.
+Address pool usage	Auslastung der Adressbereiche
+{} of {} addresses in use ({}%)	{} von {} Adressen belegt ({} %)
+{} static · {} dynamic · {} free · range {} – {}	{} statisch · {} dynamisch · {} frei · Bereich {} – {}
+{} reserved addresses are handed out dynamically to other devices.	{} reservierte Adressen werden dynamisch an andere Geräte vergeben.
+All-time peak: {} of {} on {}	Höchststand: {} von {} am {}
+Set an address range below and refresh leases to see pool usage.	Unten einen Adressbereich eintragen und Leases aktualisieren, um die Auslastung zu sehen.
+Peaks cover the times this app refreshed leases since {}.	Höchststände umfassen die Zeitpunkte, zu denen diese App seit {} Leases aktualisiert hat.
+Export usage history…	Auslastungsverlauf exportieren…
+Exported usage history.	Auslastungsverlauf exportiert.
+No usage recorded yet.	Noch keine Auslastung aufgezeichnet.
+Address ranges	Adressbereiche
+Save ranges	Bereiche speichern
+Check the IPv4 range for {}.	IPv4-Bereich für {} prüfen.
+Ranges saved. Refresh leases to update usage.	Bereiche gespeichert. Leases aktualisieren, um die Auslastung neu zu berechnen.
+{} {}% full	{} zu {} % belegt
+Language	Sprache
