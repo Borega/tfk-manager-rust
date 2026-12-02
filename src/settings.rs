@@ -175,7 +175,23 @@ impl Appliance {
                         });
                     }
                 });
-
+                if let Some(session) = self.session.clone() {
+                    ui.add_space(style::SPACE_SM);
+                    ui.add_enabled_ui(!self.busy() && !update.installing(), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if let Backend::Direct(s) = session
+                                && ui.button("Discover API account").clicked()
+                            {
+                                self.run(ui.ctx().clone(), "Checking API account…", move || {
+                                    s.discover_api_account().map(Reply::Notice)
+                                });
+                            }
+                            if ui.add(style::danger_button("Disconnect")).clicked() {
+                                self.disconnect();
+                            }
+                        });
+                    });
+                }
             });
             if !self.message.is_empty(){ui.label(&self.message); ui.add_space(style::SPACE_SM);}
             card(ui, |ui| {

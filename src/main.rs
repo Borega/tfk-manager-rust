@@ -128,8 +128,8 @@ impl Desktop {
         ui.add_space(style::SPACE_XS);
         ui.spacing_mut().item_spacing.y = 2.0;
         for (page, name) in [
-            (Page::Leases, "Lease management"),
-            (Page::Appliance, "OPNsense"),
+            (Page::Leases, "Inventory sync"),
+            (Page::Appliance, "Live leases"),
             (Page::Firewall, "Firewall log"),
             (Page::Services, "Services"),
             (Page::SystemLog, "System log"),

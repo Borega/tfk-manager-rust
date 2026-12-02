@@ -144,7 +144,7 @@ impl Workspace {
         Ok(())
     }
 
-    fn source(&mut self, ui: &mut Ui, incoming: bool) {
+    fn source(&mut self, ui: &mut Ui, incoming: bool, appliance: &mut crate::appliance::Appliance) {
         let book = &self.books[self.network];
         let source = if incoming {
             &book.incoming
@@ -161,7 +161,7 @@ impl Workspace {
                 if incoming {
                     "Incoming inventory"
                 } else {
-                    "Existing export"
+                    "Current reservations"
                 },
             );
 
@@ -192,6 +192,14 @@ impl Workspace {
                         error: String::new(),
                     });
                 }
+                if !incoming
+                    && appliance.session().is_some()
+                    && ui
+                        .add_enabled(!appliance.busy(), egui::Button::new("Refresh from appliance"))
+                        .clicked()
+                {
+                    appliance.refresh_static(ui.ctx().clone());
+                }
             });
         });
     }
@@ -199,13 +207,12 @@ impl Workspace {
     pub fn show(&mut self, ui: &mut Ui, appliance: &mut crate::appliance::Appliance) {
         style::page_header(
             ui,
-            "Lease workspace",
-            if appliance.session().is_none() {
-                appliance.connection_status()
-            } else {
-                ""
-            },
+            "Inventory sync",
+            "Compare your inventory CSV with the reservations on the appliance, review the differences and apply them as one batch.",
         );
+        if appliance.session().is_none() {
+            ui.label(RichText::new(appliance.connection_status()).color(MUTED));
+        }
         ui.horizontal(|ui| {
             for (i, vlan) in VLANS.iter().enumerate() {
                 if ui.selectable_label(self.network == i, vlan.label).clicked() && self.network != i
@@ -223,8 +230,8 @@ impl Workspace {
         });
         ui.add_space(style::SPACE_SM);
         ui.columns(2, |cols| {
-            self.source(&mut cols[0], true);
-            self.source(&mut cols[1], false);
+            self.source(&mut cols[0], true, appliance);
+            self.source(&mut cols[1], false, appliance);
         });
         let issues = &self.ignored[self.network];
         let count = issues.iter().map(Vec::len).sum::<usize>();
@@ -234,7 +241,7 @@ impl Workspace {
                     .max_height(160.0)
                     .show(ui, |ui| {
                         for (label, lines) in
-                            ["Incoming inventory", "Existing export"].iter().zip(issues)
+                            ["Incoming inventory", "Current reservations"].iter().zip(issues)
                         {
                             if !lines.is_empty() {
                                 ui.strong(*label);

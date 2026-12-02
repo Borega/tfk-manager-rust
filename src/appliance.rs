@@ -419,7 +419,7 @@ impl Appliance {
                     .map(|(v, r)| format!("{} {}", r.len(), v.label))
                     .collect();
                 let msg = format!(
-                    "Loaded {} reservations into Lease management.",
+                    "Loaded {} reservations (also used by Inventory sync).",
                     counts.join(", ")
                 );
                 workspace.set_appliance_snapshot(rows, &self.active_address);
@@ -592,11 +592,32 @@ impl Appliance {
             });
         }
     }
+    /// Reload static reservations; both lease pages call this.
+    pub fn refresh_static(&mut self, ctx: egui::Context) {
+        if let Some(session) = self.session.clone() {
+            self.run(ctx, "Loading static reservations…", move || {
+                session.reservation_snapshot().map(Reply::Static)
+            });
+        }
+    }
+    /// Background work or an open move dialog blocks new lease requests.
+    pub fn busy(&self) -> bool {
+        self.pending.is_some() || self.draft.is_some()
+    }
+    pub fn disconnect(&mut self) {
+        self.session = None;
+        self.analytics = None;
+        self.last_update = None;
+        self.dynamic.clear();
+        self.snapshot = None;
+        self.activity.clear();
+        self.message = "Disconnected.".into();
+    }
     pub fn show(&mut self, ui: &mut Ui) {
         style::page_header(
             ui,
-            "OPNsense",
-            "Appliance session, lease refresh and dynamic leases.",
+            "Live leases",
+            "What the appliance holds right now: static reservations and dynamic leases. Move a dynamic lease to a reservation or export either list.",
         );
         card(ui, |ui| {
             if let Some(session) = self.session.clone() {
@@ -604,7 +625,6 @@ impl Appliance {
                 ui.label(
                     RichText::new(format!("Signed in as {}", self.active_user)).color(style::MUTED),
                 );
-                ui.checkbox(&mut self.auto_refresh, "Automatically refresh leases");
                 if let Some(at) = self.lease_success {
                     let age = at.elapsed().as_secs();
                     let color = if age > 600 {
@@ -620,32 +640,15 @@ impl Appliance {
                         ),
                     );
                 }
-                ui.add_enabled_ui(self.pending.is_none() && self.draft.is_none(), |ui| {
+                let busy = self.busy();
+                ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Refresh static leases").clicked() {
-                            let session = session.clone();
-                            self.run(ui.ctx().clone(), "Loading both VLANs…", move || {
-                                session.reservation_snapshot().map(Reply::Static)
-                            });
+                            self.refresh_static(ui.ctx().clone());
                         } else if ui.button("Refresh dynamic leases").clicked() {
                             self.run(ui.ctx().clone(), "Loading dynamic leases…", move || {
                                 session.dynamic_leases().map(Reply::Dynamic)
                             });
-                        } else if let Backend::Direct(s) = &session
-                            && ui.button("Discover API account").clicked()
-                        {
-                            let s = s.clone();
-                            self.run(ui.ctx().clone(), "Checking API account…", move || {
-                                s.discover_api_account().map(Reply::Notice)
-                            });
-                        } else if ui.button("Disconnect").clicked() {
-                            self.session = None;
-                            self.analytics = None;
-                            self.last_update = None;
-                            self.dynamic.clear();
-                            self.snapshot = None;
-                            self.activity.clear();
-                            self.message = "Disconnected.".into();
                         }
                     })
                 });
