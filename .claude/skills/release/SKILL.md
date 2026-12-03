@@ -19,5 +19,5 @@ description: Bump the TFK Manager Native version and build a new Windows exe and
 
 ## Rules
 - Never run `--ignored` tests or anything that talks to the live appliance (school production DHCP).
-- Never push commits or tags without the user's explicit OK for that push. Publishing = `git push origin HEAD vX.Y.Z`. The `Native desktop` GitHub workflow then builds Windows and macOS and stages a **draft** release, which the user publishes by hand.
+- Never push commits or tags without the user's explicit OK for that push. Publishing = `git push origin HEAD vX.Y.Z`. The `Native desktop` GitHub workflow then builds Windows and macOS and, if both pass, publishes the release as latest. That immediately offers the update to every installed copy.
 - Local builds are unsigned. Signed builds come only from CI.

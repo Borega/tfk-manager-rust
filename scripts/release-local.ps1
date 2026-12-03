@@ -65,4 +65,4 @@ if ($Tag) { Invoke-Step 'Tag' { git tag -a "v$new" -m "TFK Manager Native v$new"
 Get-Item target/release/tfk-manager-native.exe, target/release/TFK-Manager-Setup.exe |
     Format-Table Name, @{n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } }, LastWriteTime -AutoSize
 Write-Host "Done: v$new built and committed. Nothing was pushed." -ForegroundColor Green
-if ($Tag) { Write-Host "Publish with: git push origin HEAD v$new  (CI then stages a draft release)" }
+if ($Tag) { Write-Host "Publish with: git push origin HEAD v$new  (CI publishes the release once both builds pass)" }

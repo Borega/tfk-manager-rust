@@ -85,4 +85,4 @@ jobs:
       - name: Stage release for publication
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "TFK Manager Native $GITHUB_REF_NAME" release/TFK-Manager-Setup.exe release/TFK-Manager.pkg release/TFK-Manager.app.tar.gz release/native-update.json release/native-update.minisig
+        run: gh release create "$GITHUB_REF_NAME" --latest --verify-tag --title "TFK Manager Native $GITHUB_REF_NAME" release/TFK-Manager-Setup.exe release/TFK-Manager.pkg release/TFK-Manager.app.tar.gz release/native-update.json release/native-update.minisig
