@@ -124,6 +124,7 @@ Disconnected.	Getrennt.
 What the appliance holds right now: static reservations and dynamic leases. Move a dynamic lease to a reservation or export either list.	Was die Firewall gerade vergeben hat: statische Reservierungen und dynamische Leases. Dynamische Leases in Reservierungen umwandeln oder beide Listen exportieren.
 Refresh static leases	Statische Leases aktualisieren
 Refresh dynamic leases	Dynamische Leases aktualisieren
+Refresh all leases	Alle Leases aktualisieren
 Loading dynamic leases…	Dynamische Leases werden geladen…
 Not signed in to an appliance.	Nicht bei einer Firewall angemeldet.
 Open connection settings	Verbindungseinstellungen öffnen

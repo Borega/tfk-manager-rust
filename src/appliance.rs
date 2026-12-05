@@ -654,11 +654,15 @@ impl Appliance {
                             &[&age],
                         ),
                     );
+                    // Keep the seconds counter ticking without user input.
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
                 }
                 let busy = self.busy();
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button(tr("Refresh static leases")).clicked() {
+                        if ui.button(tr("Refresh all leases")).clicked() {
+                            self.refresh_all(ui.ctx().clone(), session.clone());
+                        } else if ui.button(tr("Refresh static leases")).clicked() {
                             self.refresh_static(ui.ctx().clone());
                         } else if ui.button(tr("Refresh dynamic leases")).clicked() {
                             self.run(ui.ctx().clone(), tr("Loading dynamic leases…"), move || {
