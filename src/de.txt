@@ -424,3 +424,30 @@ Ready	Fertig
 Usage for Grünes Netz and BYOD appears at the top of Live leases and in the status bar. Every change is recorded and can be exported as evidence.	Die Auslastung von Grünes Netz und BYOD erscheint oben unter Aktuelle Leases und in der Statusleiste. Jede Änderung wird aufgezeichnet und kann als Nachweis exportiert werden.
 Peaks are only recorded while the app is open and refreshing.	Höchststände werden nur aufgezeichnet, solange die App geöffnet ist und aktualisiert.
 Finish	Abschließen
+# Updates page
+Updates	Updates
+Installed version, every logged package change and the configuration changes in the audit log.	Installierte Version, jede protokollierte Paketänderung und die Konfigurationsänderungen im Audit-Protokoll.
+Updates require a direct OPNsense connection.	Updates erfordern eine direkte OPNsense-Verbindung.
+Sign in to OPNsense to read updates.	Bei OPNsense anmelden, um Updates zu lesen.
+Reload	Neu laden
+Update task stopped.	Update-Abfrage abgebrochen.
+Version not readable: {}	Version nicht lesbar: {}
+Package log not readable: {}	Paketprotokoll nicht lesbar: {}
+{} package changes · {} config changes.	{} Paketänderungen · {} Konfigurationsänderungen.
+Last package change	Letzte Paketänderung
+Nothing recorded.	Nichts aufgezeichnet.
+Version	Version
+Package	Paket
+Change	Änderung
+From	Von
+To	Auf
+Upgraded	Aktualisiert
+Downgraded	Herabgestuft
+Installed	Installiert
+Removed	Entfernt
+Config history not readable: {}	Konfigurationsverlauf nicht lesbar: {}
+Last config change	Letzte Konfigurationsänderung
+Packages	Pakete
+Config changes	Konfigurationsänderungen
+User	Benutzer
+Uptime	Laufzeit

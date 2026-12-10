@@ -55,7 +55,7 @@ const SEVERITIES: [&str; 9] = [
 ];
 
 pub(crate) struct Entry {
-    cells: [String; 4],
+    pub(crate) cells: [String; 4],
 }
 /// OPNsense escapes log lines for HTML; `&amp;` goes last so `&amp;lt;` stays `&lt;`.
 pub(crate) fn unescape(s: &str) -> String {

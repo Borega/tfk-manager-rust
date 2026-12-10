@@ -806,6 +806,14 @@ impl Session {
         let path = format!("/api/diagnostics/log/core/{log}");
         self.read_json(reqwest::Method::POST, &path, Some(body))
     }
+    /// Dashboard widget data: readable by ordinary GUI accounts, unlike core/firmware/status.
+    pub fn system_information(&self) -> Result<Value, String> {
+        self.read_json(reqwest::Method::GET, "/api/diagnostics/system/systemInformation", None)
+    }
+    /// Uptime and last config change, also from the dashboard widget.
+    pub fn system_time(&self) -> Result<Value, String> {
+        self.read_json(reqwest::Method::GET, "/api/diagnostics/system/systemTime", None)
+    }
 }
 
 #[cfg(test)]

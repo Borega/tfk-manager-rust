@@ -20,6 +20,7 @@ mod setup;
 mod style;
 mod syslog;
 mod update;
+mod updates;
 mod workspace;
 use egui::RichText;
 
@@ -37,6 +38,7 @@ enum Page {
     Firewall,
     Services,
     SystemLog,
+    Updates,
     Activity,
     History,
     Settings,
@@ -49,6 +51,7 @@ struct Desktop {
     firewall: firewall::Firewall,
     services: services::Services,
     syslog: syslog::SystemLog,
+    updates: updates::Updates,
     startup: bool,
     update: update::Update,
     setup: setup::Setup,
@@ -63,6 +66,7 @@ impl Default for Desktop {
             firewall: Default::default(),
             services: Default::default(),
             syslog: Default::default(),
+            updates: Default::default(),
             startup: true,
             update: Default::default(),
             setup: Default::default(),
@@ -152,6 +156,7 @@ impl Desktop {
             (Page::Firewall, "Firewall log"),
             (Page::Services, "Services"),
             (Page::SystemLog, "System log"),
+            (Page::Updates, "Updates"),
             (Page::Activity, "Network activity"),
             (Page::History, "Run history"),
             (Page::Settings, "Settings"),
@@ -241,6 +246,7 @@ impl eframe::App for Desktop {
                 Page::Firewall => self.firewall.show(ui, self.appliance.session(), false),
                 Page::Services => self.services.show(ui, self.appliance.session()),
                 Page::SystemLog => self.syslog.show(ui, self.appliance.session()),
+                Page::Updates => self.updates.show(ui, self.appliance.session()),
                 Page::Activity => {
                     egui::ScrollArea::vertical()
                         .show(ui, |ui| {
