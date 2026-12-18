@@ -144,7 +144,7 @@ pub fn show(
         .filter(|d| d.segment < VLANS.len() && d.activity.pass + d.activity.block == 0)
         .count();
     ui.label(trf(
-        "{} static devices without observed firewall activity",
+        "{} static devices without observed TFK Router activity",
         &[&inactive],
     ));
     ui.collapsing(tr("Segment health"), |ui| {
@@ -187,7 +187,7 @@ pub fn show(
                     });
                 }
                 ui.label(trf(
-                    "Firewall evidence: {} blocks × 6 points",
+                    "TFK Router evidence: {} blocks × 6 points",
                     &[&d.activity.block],
                 ));
             });

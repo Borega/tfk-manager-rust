@@ -14,6 +14,7 @@ mod opnsense;
 mod pin;
 mod pool;
 mod profile;
+mod remote;
 mod services;
 mod settings;
 mod setup;
@@ -83,20 +84,33 @@ impl Desktop {
                     Kind::Success,
                     trf("Direct · {}", &[&self.appliance.active_address]),
                 ),
-                Some(backend::Backend::Delegated(_)) => (
-                    Kind::Success,
-                    trf("Delegated · {}", &[&self.appliance.active_address]),
-                ),
+                Some(backend::Backend::Remote(_)) => {
+                    let kind = match self.appliance.remote_status {
+                        remote::Status::Ready => Kind::Success,
+                        remote::Status::RemoteDisabled
+                        | remote::Status::AccessDenied
+                        | remote::Status::NetworkError => Kind::Danger,
+                        remote::Status::Unpaired => Kind::Neutral,
+                        _ => Kind::Warning,
+                    };
+                    (
+                        kind,
+                        trf(
+                            "IServ remote · {}",
+                            &[&self.appliance.remote_status.label()],
+                        ),
+                    )
+                }
                 None => (Kind::Neutral, tr("Local workspace").to_owned()),
             };
             style::status_chip(ui, kind, &text);
             if let Some(stream) = self.firewall.stream_status() {
-                let kind = if stream == "Streaming" {
+                let kind = if self.firewall.stream_is_ok() {
                     Kind::Success
                 } else {
                     Kind::Warning
                 };
-                style::status_chip(ui, kind, &trf("Firewall stream · {}", &[&tr(stream)]));
+                style::status_chip(ui, kind, &trf("TFK Router stream · {}", &[&stream]));
             }
             if let Some((label, usage)) = self.appliance.pools.fullest()
                 && style::status_chip(
@@ -153,7 +167,7 @@ impl Desktop {
         for (page, name) in [
             (Page::Leases, "Inventory sync"),
             (Page::Appliance, "Live leases"),
-            (Page::Firewall, "Firewall log"),
+            (Page::Firewall, "TFK Router log"),
             (Page::Services, "Services"),
             (Page::SystemLog, "System log"),
             (Page::Updates, "Updates"),
@@ -209,13 +223,18 @@ impl eframe::App for Desktop {
         if std::mem::take(&mut self.appliance.session_changed) || self.appliance.session().is_none()
         {
             self.firewall.reset();
+            self.workspace.clear_live_snapshot();
         }
-        self.firewall.poll(ui.ctx());
+        let firewall_page = !self.setup.open
+            && matches!(self.page, Page::Firewall | Page::Activity);
+        self.firewall
+            .poll(ui.ctx(), firewall_page, self.appliance.session());
         self.appliance.tick(
             ui.ctx(),
             self.workspace.reviewing(),
             self.page == Page::Activity,
         );
+        self.appliance.remote_modal(ui.ctx());
         egui::Panel::bottom("status")
             .exact_size(38.0)
             .resizable(false)

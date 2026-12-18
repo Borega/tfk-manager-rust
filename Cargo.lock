@@ -4194,7 +4194,7 @@ dependencies = [
  "dirs",
  "eframe",
  "egui_extras",
- "hmac",
+ "getrandom 0.2.17",
  "keyring",
  "minisign-verify",
  "regex",

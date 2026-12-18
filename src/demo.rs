@@ -73,7 +73,7 @@ fn data() -> (Snapshot, Vec<Dynamic>) {
 }
 
 pub fn load(appliance: &mut Appliance, workspace: &mut Workspace) {
-    let address = "https://firewall.schule.example:81";
+    let address = "https://tfk-router.schule.example:81";
     let session = Session::offline(address.parse().expect("demo address"));
     let (snapshot, dynamic_rows) = data();
     appliance.pools.demo = true;

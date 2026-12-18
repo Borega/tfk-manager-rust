@@ -124,6 +124,9 @@ impl Entry {
             existing,
         }
     }
+    pub fn from_remote(lease: &Lease, status: Status, matches: Vec<Lease>) -> Self {
+        Self::new(lease, status, matches)
+    }
     pub fn matches(&self, query: &str) -> bool {
         self.search.contains(query)
     }
@@ -138,6 +141,19 @@ pub struct Inventory {
     pub summary: Vec<(Status, usize)>,
 }
 impl Inventory {
+    /// Replace the book with an IServ `inventory/compare` result (statuses already mapped from tokens).
+    pub fn apply_remote(&mut self, entries: Vec<Entry>, incoming_label: String, existing_label: String) {
+        self.incoming = Some(Source { label: incoming_label, rows: Vec::new() });
+        self.existing = Some(Source { label: existing_label, rows: Vec::new() });
+        self.entries = entries;
+        self.summary.clear();
+        for status in [Status::Added, Status::Conflict, Status::Duplicate, Status::Missing, Status::Same] {
+            let count = self.entries.iter().filter(|e| e.status == status).count();
+            if count > 0 {
+                self.summary.push((status, count));
+            }
+        }
+    }
     pub fn rebuild(&mut self) {
         self.entries.clear();
         let incoming = self

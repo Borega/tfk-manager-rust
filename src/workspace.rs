@@ -43,6 +43,38 @@ struct Paste {
     error: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct RemoteInput {
+    pub source: String,
+    pub text: Option<String>,
+    pub text_b64: Option<String>,
+    pub label: Option<String>,
+}
+impl RemoteInput {
+    pub fn body(&self, network: usize) -> serde_json::Value {
+        let mut body = serde_json::json!({"network": network, "source": self.source});
+        if let Some(text) = &self.text {
+            body["text"] = text.clone().into();
+        }
+        if let Some(text_b64) = &self.text_b64 {
+            body["text_b64"] = text_b64.clone().into();
+        }
+        if let Some(label) = &self.label {
+            body["label"] = label.clone().into();
+        }
+        body
+    }
+}
+
+#[derive(Clone, Default)]
+struct RemoteMeta {
+    incoming_label: String,
+    incoming_count: usize,
+    incoming_filtered: usize,
+    existing_label: String,
+    existing_count: usize,
+}
+
 pub struct Workspace {
     books: [Inventory; VLANS.len()],
     network: usize,
@@ -56,6 +88,9 @@ pub struct Workspace {
     paste: Option<Paste>,
     detail: Option<usize>,
     bulk: Option<crate::bulk::Review>,
+    remote_inputs: [Option<RemoteInput>; VLANS.len()],
+    remote_meta: [Option<RemoteMeta>; VLANS.len()],
+    remote_review: Option<crate::bulk::RemoteReview>,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -72,6 +107,9 @@ impl Default for Workspace {
             paste: None,
             detail: None,
             bulk: None,
+            remote_inputs: Default::default(),
+            remote_meta: Default::default(),
+            remote_review: None,
         };
         ws.refresh();
         ws
@@ -79,7 +117,26 @@ impl Default for Workspace {
 }
 impl Workspace {
     pub fn reviewing(&self) -> bool {
-        self.bulk.is_some() || self.paste.is_some() || self.detail.is_some()
+        self.bulk.is_some()
+            || self.remote_review.is_some()
+            || self.paste.is_some()
+            || self.detail.is_some()
+    }
+    pub fn clear_remote_compare(&mut self) {
+        for i in 0..VLANS.len() {
+            if self.remote_meta[i].is_some() {
+                self.books[i] = Inventory::default();
+                self.ignored[i] = Default::default();
+                self.acknowledged[i] = false;
+            }
+        }
+        self.remote_review = None;
+        self.remote_inputs = Default::default();
+        self.remote_meta = Default::default();
+        self.refresh();
+    }
+    pub fn discard_remote_review(&mut self) {
+        self.remote_review = None;
     }
     pub fn clear_live_snapshot(&mut self) {
         for book in &mut self.books {
@@ -93,6 +150,7 @@ impl Workspace {
             }
         }
         self.bulk = None;
+        self.clear_remote_compare();
         self.detail = None;
         self.refresh();
     }
@@ -107,8 +165,152 @@ impl Workspace {
         }
         self.detail = None;
         self.bulk = None;
+        self.remote_review = None;
         self.error.clear();
         self.refresh();
+    }
+    fn start_remote_compare(
+        &mut self,
+        ctx: &egui::Context,
+        appliance: &mut crate::appliance::Appliance,
+        input: RemoteInput,
+    ) {
+        self.remote_inputs[self.network] = Some(input.clone());
+        self.acknowledged[self.network] = false;
+        self.detail = None;
+        self.bulk = None;
+        self.remote_review = None;
+        self.error.clear();
+        let book = &mut self.books[self.network];
+        book.incoming = None;
+        book.existing = None;
+        book.entries.clear();
+        book.summary.clear();
+        self.remote_meta[self.network] = None;
+        self.ignored[self.network] = Default::default();
+        self.query.clear();
+        self.filter = None;
+        self.refresh();
+        appliance.remote_compare(ctx.clone(), self.network, input);
+    }
+    pub fn apply_remote_compare(
+        &mut self,
+        network: usize,
+        result: Result<serde_json::Value, crate::remote::RemoteError>,
+    ) {
+        let v = match result {
+            Ok(v) => v,
+            Err(e) => {
+                self.error = e.user_message();
+                return;
+            }
+        };
+        let mut entries = Vec::new();
+        if let Some(rows) = v["entries"].as_array() {
+            for row in rows {
+                let Some(lease) = crate::remote::parse_api_lease(&row["lease"]) else {
+                    self.error = tr("Unexpected IServ response. Check the IServ address.").into();
+                    return;
+                };
+                let status = match row["status"].as_str().unwrap_or("") {
+                    "added" => Status::Added,
+                    "conflict" => Status::Conflict,
+                    "duplicate" => Status::Duplicate,
+                    "missing" => Status::Missing,
+                    "same" => Status::Same,
+                    "incoming" => Status::Incoming,
+                    "existing" => Status::Existing,
+                    _ => {
+                        self.error = tr("Unexpected IServ response. Check the IServ address.").into();
+                        return;
+                    }
+                };
+                let matches = crate::remote::parse_api_lease_list(&row["matches"]);
+                entries.push(crate::inventory::Entry::from_remote(&lease, status, matches));
+            }
+        } else {
+            self.error = tr("Unexpected IServ response. Check the IServ address.").into();
+            return;
+        }
+        let input_label = self.remote_inputs[network].as_ref().and_then(|i| i.label.clone());
+        let incoming_label = v["incoming"]["label"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or(input_label)
+            .unwrap_or_else(|| {
+                if self
+                    .remote_inputs[network]
+                    .as_ref()
+                    .is_some_and(|i| i.source == "iserv")
+                {
+                    "IServ".into()
+                } else {
+                    "CSV".into()
+                }
+            });
+        let existing_label = v["existing"]["label"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("OPNsense")
+            .to_owned();
+        let incoming_count = v["incoming"]["count"]
+            .as_u64()
+            .map(|n| n as usize)
+            .unwrap_or(entries.len());
+        let incoming_filtered = v["incoming"]["filtered"].as_u64().unwrap_or(0) as usize;
+        let existing_count = v["existing"]["count"]
+            .as_u64()
+            .map(|n| n as usize)
+            .unwrap_or_else(|| {
+                entries
+                    .iter()
+                    .filter(|e| matches!(e.status, Status::Missing | Status::Existing))
+                    .count()
+            });
+        let ignored: Vec<String> = v["ignored"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+        self.ignored[network][0] = ignored;
+        self.ignored[network][1].clear();
+        self.acknowledged[network] = false;
+        {
+            let book = &mut self.books[network];
+            book.apply_remote(entries, incoming_label.clone(), existing_label.clone());
+        }
+        self.remote_meta[network] = Some(RemoteMeta {
+            incoming_label,
+            incoming_count,
+            incoming_filtered,
+            existing_label,
+            existing_count,
+        });
+        self.detail = None;
+        self.bulk = None;
+        self.remote_review = None;
+        self.error.clear();
+        self.refresh();
+    }
+    pub fn apply_remote_prepared(
+        &mut self,
+        network: usize,
+        result: Result<serde_json::Value, crate::remote::RemoteError>,
+    ) {
+        match result {
+            Ok(v) => match crate::bulk::RemoteReview::from_prepare(network, VLANS[network].label, &v) {
+                Ok(review) => {
+                    if !review.ignored.is_empty() {
+                        self.ignored[network][0] = review.ignored.clone();
+                    }
+                    self.remote_review = Some(review);
+                    self.bulk = None;
+                    self.error.clear();
+                }
+                Err(e) => self.error = e,
+            },
+            Err(e) => self.error = e.user_message(),
+        }
     }
     fn refresh(&mut self) {
         let rows = &self.books[self.network].entries;
@@ -147,16 +349,38 @@ impl Workspace {
     }
 
     fn source(&mut self, ui: &mut Ui, incoming: bool, appliance: &mut crate::appliance::Appliance) {
-        let book = &self.books[self.network];
-        let source = if incoming {
-            &book.incoming
+        let remote = appliance.session().is_some_and(|s| s.is_remote());
+        let caption = if remote && let Some(meta) = &self.remote_meta[self.network] {
+            if incoming {
+                let mut text = trf(
+                    "{}  ·  {} leases",
+                    &[&meta.incoming_label, &meta.incoming_count],
+                );
+                if meta.incoming_filtered > 0 {
+                    text.push_str(" · ");
+                    text.push_str(&trf("{} filtered", &[&meta.incoming_filtered]));
+                }
+                text
+            } else {
+                trf(
+                    "{}  ·  {} leases",
+                    &[&meta.existing_label, &meta.existing_count],
+                )
+            }
         } else {
-            &book.existing
+            let book = &self.books[self.network];
+            let source = if incoming {
+                &book.incoming
+            } else {
+                &book.existing
+            };
+            source
+                .as_ref()
+                .map(|s| trf("{}  ·  {} leases", &[&s.label, &s.rows.len()]))
+                .unwrap_or_else(|| tr("Awaiting CSV").into())
         };
-        let caption = source
-            .as_ref()
-            .map(|s| trf("{}  ·  {} leases", &[&s.label, &s.rows.len()]))
-            .unwrap_or_else(|| tr("Awaiting CSV").into());
+        let mut open_action: Option<RemoteInput> = None;
+        let mut refresh_existing = false;
         card(ui, |ui| {
             style::section(
                 ui,
@@ -169,29 +393,53 @@ impl Workspace {
 
             ui.add(egui::Label::new(RichText::new(caption).color(MUTED)).truncate());
             ui.add_space(5.0);
-            ui.horizontal(|ui| {
-                if ui.button(tr("Open CSV…")).clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Lease CSV", &["csv", "txt"])
-                        .pick_file()
-                {
-                    let label = path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    let result = fs::read(path)
-                        .map_err(|e| e.to_string())
-                        .and_then(|bytes| self.import(incoming, label, &decode_text(bytes)));
-                    if let Err(e) = result {
-                        self.error = e;
+            ui.horizontal_wrapped(|ui| {
+                if incoming || !remote {
+                    if ui.button(tr("Open CSV…")).clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Lease CSV", &["csv", "txt"])
+                            .pick_file()
+                    {
+                        let label = path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
+                        if remote {
+                            match fs::read(&path) {
+                                Ok(bytes) => {
+                                    open_action = Some(RemoteInput {
+                                        source: "csv".into(),
+                                        text: None,
+                                        text_b64: Some(crate::remote::base64_encode(&bytes)),
+                                        label: Some(label),
+                                    });
+                                }
+                                Err(e) => self.error = e.to_string(),
+                            }
+                        } else {
+                            let result = fs::read(path)
+                                .map_err(|e| e.to_string())
+                                .and_then(|bytes| self.import(incoming, label, &decode_text(bytes)));
+                            if let Err(e) = result {
+                                self.error = e;
+                            }
+                        }
+                    }
+                    if ui.button(tr("Paste…")).clicked() {
+                        self.paste = Some(Paste {
+                            incoming,
+                            text: String::new(),
+                            error: String::new(),
+                        });
                     }
                 }
-                if ui.button(tr("Paste…")).clicked() {
-                    self.paste = Some(Paste {
-                        incoming,
-                        text: String::new(),
-                        error: String::new(),
+                if remote && incoming && ui.button(tr("Import from IServ")).clicked() {
+                    open_action = Some(RemoteInput {
+                        source: "iserv".into(),
+                        text: None,
+                        text_b64: None,
+                        label: None,
                     });
                 }
                 if !incoming
@@ -200,13 +448,26 @@ impl Workspace {
                         .add_enabled(!appliance.busy(), egui::Button::new(tr("Refresh from appliance")))
                         .clicked()
                 {
-                    appliance.refresh_static(ui.ctx().clone());
+                    if remote && self.remote_inputs[self.network].is_some() {
+                        refresh_existing = true;
+                    } else {
+                        appliance.refresh_static(ui.ctx().clone());
+                    }
                 }
             });
         });
+        if let Some(input) = open_action {
+            self.start_remote_compare(ui.ctx(), appliance, input);
+        }
+        if refresh_existing
+            && let Some(input) = self.remote_inputs[self.network].clone()
+        {
+            self.start_remote_compare(ui.ctx(), appliance, input);
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui, appliance: &mut crate::appliance::Appliance) {
+        let remote_session = appliance.session().is_some_and(|s| s.is_remote());
         style::page_header(
             ui,
             tr("Inventory sync"),
@@ -224,6 +485,7 @@ impl Workspace {
                     self.filter = None;
                     self.detail = None;
                     self.bulk = None;
+                    self.remote_review = None;
                     self.paste = None;
                     self.error.clear();
                     self.refresh();
@@ -294,16 +556,21 @@ impl Workspace {
         ui.add_space(style::SPACE_MD);
         ui.horizontal_wrapped(|ui| {
             let book = &self.books[self.network];
+            let can_review = book.incoming.is_some()
+                && book.existing.is_some()
+                && self.remote_inputs[self.network].is_some()
+                && (count == 0 || self.acknowledged[self.network]);
             if ui
-                .add_enabled(
-                    book.incoming.is_some()
-                        && book.existing.is_some()
-                        && (count == 0 || self.acknowledged[self.network]),
-                    style::primary_button(tr("Review batch…")),
-                )
+                .add_enabled(can_review, style::primary_button(tr("Review batch…")))
                 .clicked()
             {
-                self.bulk = Some(crate::bulk::Review::new(book, self.network));
+                if remote_session {
+                    if let Some(input) = self.remote_inputs[self.network].clone() {
+                        appliance.remote_prepare(ui.ctx().clone(), self.network, input);
+                    }
+                } else {
+                    self.bulk = Some(crate::bulk::Review::new(book, self.network));
+                }
             }
             style::section(ui, tr("Lease review"));
             ui.label(RichText::new(trf("{} rows", &[&self.visible.len()])).color(MUTED));
@@ -382,6 +649,26 @@ impl Workspace {
                 crate::bulk::Decision::Close => {}
             }
         }
+        let remote_decision = if let Some(review) = &mut self.remote_review {
+            review
+                .show(ui.ctx(), appliance.batch_destination())
+                .map(|decision| (decision, review.label.clone()))
+        } else {
+            None
+        };
+        if let Some((decision, label)) = remote_decision {
+            match decision {
+                crate::bulk::RemoteDecision::Close => self.remote_review = None,
+                crate::bulk::RemoteDecision::Preview { selected } => {
+                    self.remote_review = None;
+                    appliance.remote_batch_preview(ui.ctx().clone(), label, selected);
+                }
+                crate::bulk::RemoteDecision::Apply { selected } => {
+                    self.remote_review = None;
+                    appliance.remote_batch_apply(ui.ctx().clone(), label, selected);
+                }
+            }
+        }
         ui.add_space(5.0);
         if self.visible.is_empty() {
             style::empty_state(
@@ -448,7 +735,9 @@ impl Workspace {
         let ctx = ui.ctx().clone();
         if let Some(mut paste) = self.paste.take() {
             let mut keep = true;
-            let done = egui::Window::new(if paste.incoming {
+            let mut done = false;
+            let mut remote_paste: Option<(usize, RemoteInput)> = None;
+            egui::Window::new(if paste.incoming {
                 tr("Paste incoming inventory")
             } else {
                 tr("Paste existing export")
@@ -465,17 +754,32 @@ impl Workspace {
                     style::error_banner(ui, &paste.error);
                 }
                 if ui.add(style::primary_button(tr("Import rows"))).clicked() {
-                    match self.import(paste.incoming, tr("Pasted CSV").into(), &paste.text) {
-                        Ok(()) => return true,
-                        Err(e) => paste.error = e,
+                    if remote_session && paste.incoming {
+                        remote_paste = Some((
+                            self.network,
+                            RemoteInput {
+                                source: "csv".into(),
+                                text: Some(paste.text.clone()),
+                                text_b64: None,
+                                label: None,
+                            },
+                        ));
+                        done = true;
+                    } else {
+                        match self.import(paste.incoming, tr("Pasted CSV").into(), &paste.text) {
+                            Ok(()) => done = true,
+                            Err(e) => paste.error = e,
+                        }
                     }
                 }
-                false
-            })
-            .and_then(|r| r.inner)
-            .unwrap_or(false);
+            });
             if keep && !done {
                 self.paste = Some(paste);
+            }
+            if let Some((network, input)) = remote_paste
+                && network == self.network
+            {
+                self.start_remote_compare(&ctx, appliance, input);
             }
         }
         if let Some(index) = self.detail {

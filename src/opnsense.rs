@@ -20,7 +20,7 @@ pub struct Vlan {
     pub iface: &'static str,
     pub aliases: &'static [&'static str],
 }
-/// Managed VLANs; `aliases[1]` is the name the delegated server uses.
+/// Managed VLANs; `aliases[1]` is the interface code used in exported CSV files.
 pub const VLANS: [Vlan; 3] = [
     Vlan { label: "Grünes Netz", iface: "lan", aliases: &["lan", "Gruen"] },
     Vlan { label: "BYOD", iface: "opt4", aliases: &["opt4", "WLANBYOD"] },
@@ -576,7 +576,7 @@ impl Session {
             tokio::task::spawn_blocking(move || session.relogin(seen))
                 .await
                 .map_err(|e| e.to_string())??;
-            return Err("Firewall session expired; signed in again.".into());
+            return Err("TFK Router session expired; signed in again.".into());
         }
         response.error_for_status().map_err(error)
     }

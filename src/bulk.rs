@@ -417,6 +417,263 @@ impl Batch {
     }
 }
 
+// --- remote (IServ) batch review -------------------------------------------
+
+#[derive(Clone)]
+pub struct RemoteChoice {
+    pub id: i64,
+    pub verb: String,
+    pub lease: Lease,
+    pub old: Option<Lease>,
+    pub blockers: Vec<Lease>,
+    pub selected: bool,
+    #[allow(dead_code)]
+    pub blocked: bool,
+    #[allow(dead_code)]
+    pub server_description: String,
+}
+impl RemoteChoice {
+    pub fn description(&self) -> String {
+        match self.verb.as_str() {
+            "add" => format!(
+                "{} {} · {} · {}",
+                tr("Add"),
+                self.lease.label(),
+                self.lease.ip,
+                self.lease.mac
+            ),
+            "delete" => format!(
+                "{} {} · {} · {}",
+                tr("Delete"),
+                self.lease.label(),
+                self.lease.ip,
+                self.lease.mac
+            ),
+            _ => match &self.old {
+                Some(old) => trf(
+                    "Update {} {} {} → {} {} {}",
+                    &[
+                        &old.label(),
+                        &old.ip,
+                        &old.mac,
+                        &self.lease.label(),
+                        &self.lease.ip,
+                        &self.lease.mac,
+                    ],
+                ),
+                None => format!(
+                    "{} {} · {} · {}",
+                    tr("Update"),
+                    self.lease.label(),
+                    self.lease.ip,
+                    self.lease.mac
+                ),
+            },
+        }
+    }
+}
+pub struct RemoteReview {
+    pub network: usize,
+    pub label: String,
+    pub ignored: Vec<String>,
+    pub choices: Vec<RemoteChoice>,
+    pub adds: u64,
+    pub updates: u64,
+    pub deletes: u64,
+    pub confirmed: bool,
+    pub dry_run: bool,
+    pub message: String,
+}
+pub enum RemoteDecision {
+    Preview { selected: Vec<i64> },
+    Apply { selected: Vec<i64> },
+    Close,
+}
+impl RemoteReview {
+    pub fn from_prepare(
+        network: usize,
+        fallback_label: &str,
+        response: &serde_json::Value,
+    ) -> Result<Self, String> {
+        let rows = response["choices"]
+            .as_array()
+            .ok_or_else(|| tr("Unexpected IServ response. Check the IServ address.").to_owned())?;
+        let mut choices = Vec::new();
+        for row in rows {
+            let verb = row["verb"].as_str().unwrap_or("");
+            if !matches!(verb, "add" | "update" | "delete") {
+                continue; // iserv_add is never offered remotely
+            }
+            let id = row["id"]
+                .as_i64()
+                .or_else(|| row["id"].as_str().and_then(|s| s.parse().ok()))
+                .ok_or_else(|| tr("Unexpected IServ response. Check the IServ address.").to_owned())?;
+            let lease = crate::remote::parse_api_lease(&row["lease"])
+                .ok_or_else(|| tr("Unexpected IServ response. Check the IServ address.").to_owned())?;
+            let old = row["old"].as_object().and_then(|_| crate::remote::parse_api_lease(&row["old"]));
+            let blockers = crate::remote::parse_api_lease_list(&row["blockers"]);
+            choices.push(RemoteChoice {
+                id,
+                verb: verb.to_owned(),
+                lease,
+                old,
+                blockers,
+                selected: row["selected"].as_bool().unwrap_or(verb == "add"),
+                blocked: row["blocked"].as_bool().unwrap_or(false),
+                server_description: row["description"].as_str().unwrap_or("").to_owned(),
+            });
+        }
+        let ignored = response["ignored"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+        let label = response["label"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_label)
+            .to_owned();
+        Ok(Self {
+            network,
+            label,
+            ignored,
+            choices,
+            adds: response["adds"].as_u64().unwrap_or(0),
+            updates: response["updates"].as_u64().unwrap_or(0),
+            deletes: response["deletes"].as_u64().unwrap_or(0),
+            confirmed: false,
+            dry_run: true,
+            message: String::new(),
+        })
+    }
+    fn selected_ids(&self) -> Vec<i64> {
+        self.choices.iter().filter(|c| c.selected).map(|c| c.id).collect()
+    }
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        live: Option<&str>,
+    ) -> Option<RemoteDecision> {
+        let mut decision = None;
+        let mut open = true;
+        let title = trf("Review static changes · {}", &[&VLANS[self.network].label]);
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(630.0)
+            .show(ctx, |ui| {
+                if !self.ignored.is_empty() {
+                    ui.label(
+                        egui::RichText::new(trf(
+                            "{} ignored CSV rows",
+                            &[&self.ignored.len()],
+                        ))
+                        .color(crate::style::WARNING),
+                    );
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for verb in ["add", "update", "delete"] {
+                        let group = |c: &&RemoteChoice| c.verb == verb && c.blockers.is_empty();
+                        let count = self.choices.iter().filter(group).count();
+                        let all = count > 0 && self.choices.iter().filter(group).all(|c| c.selected);
+                        let label = match verb {
+                            "add" => tr("Add"),
+                            "update" => tr("Update"),
+                            _ => tr("Delete"),
+                        };
+                        let action = if all { "Clear: {}" } else { "Select all: {}" };
+                        if ui
+                            .add_enabled(count > 0, egui::Button::new(trf(action, &[&label])))
+                            .clicked()
+                        {
+                            for choice in &mut self.choices {
+                                if choice.verb == verb && choice.blockers.is_empty() {
+                                    choice.selected = !all;
+                                }
+                            }
+                            self.confirmed = false;
+                            self.message.clear();
+                        }
+                    }
+                });
+                ui.label(
+                    egui::RichText::new(trf(
+                        "{} · {} planned changes",
+                        &[&self.label, &(self.adds + self.updates + self.deletes)],
+                    ))
+                    .color(crate::style::MUTED),
+                );
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        for choice in &mut self.choices {
+                            let description = choice.description();
+                            if ui
+                                .checkbox(&mut choice.selected, description)
+                                .changed()
+                            {
+                                self.confirmed = false;
+                                self.message.clear();
+                            }
+                            for row in &choice.blockers {
+                                ui.colored_label(
+                                    crate::style::DANGER,
+                                    trf(
+                                        "Selecting this update also deletes {} · {} · {}",
+                                        &[&row.label(), &row.ip, &row.mac],
+                                    ),
+                                );
+                            }
+                        }
+                    });
+                if live.is_none() {
+                    self.dry_run = true;
+                    self.confirmed = false;
+                }
+                ui.add_enabled_ui(live.is_some(), |ui| {
+                    if ui.checkbox(&mut self.dry_run, tr("Dry run")).changed() {
+                        self.confirmed = false;
+                        self.message.clear();
+                    }
+                });
+                if !self.dry_run {
+                    ui.label(trf(
+                        "Destination: {} · {}",
+                        &[&live.unwrap_or_default(), &VLANS[self.network].label],
+                    ));
+                    ui.checkbox(&mut self.confirmed, tr("I confirm the selected changes"));
+                }
+                if !self.message.is_empty() {
+                    crate::style::error_banner(ui, &self.message);
+                }
+                let ready = self.choices.iter().any(|c| c.selected)
+                    && (self.dry_run || self.confirmed);
+                let label = if self.dry_run {
+                    tr("Run preview")
+                } else {
+                    tr("Apply selected changes")
+                };
+                let button = if self.dry_run {
+                    crate::style::primary_button(label)
+                } else {
+                    crate::style::danger_button(label)
+                };
+                if ui.add_enabled(ready, button).clicked() {
+                    let selected = self.selected_ids();
+                    decision = Some(if self.dry_run {
+                        RemoteDecision::Preview { selected }
+                    } else {
+                        RemoteDecision::Apply { selected }
+                    });
+                }
+            });
+        if !open {
+            Some(RemoteDecision::Close)
+        } else {
+            decision
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,3 +3,9 @@
 /.hippo/
 /.claude/*
 !/.claude/skills/
+/API.md
+/IOS_AGENT_GUIDE.md
+/REMOTE_API.md
+/docs/INTERCONNECTIVITY.md
+/docs/parity/
+/TFK-KNOWLEDGE.md

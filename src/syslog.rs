@@ -1,9 +1,8 @@
 use crate::backend::Backend;
-use crate::opnsense::Session;
-use eframe::egui;
+use eframe::egui::{self, RichText};
 use crate::style;
 use egui_extras::Column;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 #[allow(unused_imports)]
@@ -73,10 +72,11 @@ pub(crate) fn valid_log(name: &str) -> bool {
 fn scans_all(log: &str) -> bool {
     matches!(log, "filter" | "firewall")
 }
+#[cfg(test)]
 fn request(log: &str, page: usize, count: usize, severity: &str, search: &str) -> Value {
     // Empty phrase for whole-file logs: the shape the Python client proved live, with no scan.
     let phrase = if scans_all(log) { "" } else { search.trim() };
-    json!({"current": page.max(1), "rowCount": count.clamp(1, 500), "severity": severity, "searchPhrase": phrase})
+    serde_json::json!({"current": page.max(1), "rowCount": count.clamp(1, 500), "severity": severity, "searchPhrase": phrase})
 }
 fn has_next(page: usize, count: usize, total: Option<u64>, loaded: usize) -> bool {
     match total {
@@ -97,11 +97,23 @@ enum Access {
 fn classify(reply: Result<Value, String>) -> Access {
     match reply {
         Err(e) => Access::Unreadable(e),
-        Ok(v) => match v["rows"].as_array() {
-            None => Access::Unreadable(tr("Response has no log rows.").into()),
-            Some(rows) if rows.is_empty() => Access::Empty,
-            Some(_) => Access::Readable,
-        },
+        Ok(v) => {
+            if let Some(access) = v["access"].as_str() {
+                return match access {
+                    "readable" => Access::Readable,
+                    "empty" => Access::Empty,
+                    "unreadable" => Access::Unreadable(
+                        v["reason"].as_str().unwrap_or("").to_owned(),
+                    ),
+                    other => Access::Unreadable(other.to_owned()),
+                };
+            }
+            match v["rows"].as_array() {
+                None => Access::Unreadable(tr("Response has no log rows.").into()),
+                Some(rows) if rows.is_empty() => Access::Empty,
+                Some(_) => Access::Readable,
+            }
+        }
     }
 }
 
@@ -115,13 +127,23 @@ pub(crate) fn parse(v: &Value) -> Result<(Vec<Entry>, Option<u64>), String> {
         .as_array()
         .ok_or(tr("Log not readable on this appliance."))?
         .iter()
-        .map(|r| Entry {
-            cells: [
-                text(&r["timestamp"]),
-                text(&r["severity"]),
-                text(&r["process_name"]),
-                unescape(&text(&r["line"])).trim().into(),
-            ],
+        .map(|r| {
+            if let Some(cells) = r["cells"].as_array() {
+                Entry {
+                    cells: std::array::from_fn(|i| {
+                        cells.get(i).map(text).unwrap_or_default()
+                    }),
+                }
+            } else {
+                Entry {
+                    cells: [
+                        text(&r["timestamp"]),
+                        text(&r["severity"]),
+                        text(&r["process_name"]),
+                        unescape(&text(&r["line"])).trim().into(),
+                    ],
+                }
+            }
         })
         .collect();
     let total = v["total"]
@@ -159,6 +181,7 @@ pub struct SystemLog {
     pending: Option<mpsc::Receiver<Reply>>,
     access: [Option<Access>; LOGS.len()],
     probing: Option<mpsc::Receiver<(usize, Access)>>,
+    probe_progress: usize,
     probed: bool,
     auto: bool,
     loaded_at: Option<Instant>,
@@ -177,6 +200,7 @@ impl Default for SystemLog {
             pending: None,
             access: Default::default(),
             probing: None,
+            probe_progress: 0,
             probed: false,
             auto: false,
             loaded_at: None,
@@ -184,38 +208,40 @@ impl Default for SystemLog {
     }
 }
 impl SystemLog {
-    fn load(&mut self, ctx: &egui::Context, session: &Session, page: usize) {
+    fn load(&mut self, ctx: &egui::Context, backend: &Backend, page: usize) {
         let log = self.log;
         let severity = if self.severity == 0 {
             ""
         } else {
             SEVERITIES[self.severity]
         };
-        let body = request(log, page, self.count, severity, &self.search);
+        let search = self.search.clone();
+        let count = self.count;
         let (tx, rx) = mpsc::channel();
-        let (session, ctx) = (session.clone(), ctx.clone());
+        let (backend, ctx) = (backend.clone(), ctx.clone());
         self.page = page;
         self.pending = Some(rx);
         self.status = tr("Loading…").into();
         std::thread::spawn(move || {
-            let _ = tx.send(session.system_log(log, &body).and_then(|v| parse(&v)));
+            let result = backend
+                .syslog_read(log, page, count, severity, &search)
+                .and_then(|v| parse(&v));
+            let _ = tx.send(result);
             ctx.request_repaint();
         });
     }
     /// One read of a single row per log, one at a time, so the firewall is not flooded.
-    fn probe(&mut self, ctx: &egui::Context, session: &Session) {
+    fn probe(&mut self, ctx: &egui::Context, backend: &Backend) {
         let (tx, rx) = mpsc::channel();
-        let (session, ctx) = (session.clone(), ctx.clone());
+        let (backend, ctx) = (backend.clone(), ctx.clone());
         self.probed = true;
         self.access = Default::default();
+        self.probe_progress = 0;
         self.probing = Some(rx);
         std::thread::spawn(move || {
             for (i, log) in LOGS.iter().enumerate() {
-                let body = request(log, 1, 1, "", "");
-                if tx
-                    .send((i, classify(session.system_log(log, &body))))
-                    .is_err()
-                {
+                let reply = backend.syslog_probe(log);
+                if tx.send((i, classify(reply))).is_err() {
                     return;
                 }
                 ctx.request_repaint();
@@ -226,10 +252,14 @@ impl SystemLog {
         if let Some(rx) = &self.probing {
             loop {
                 match rx.try_recv() {
-                    Ok((i, access)) => self.access[i] = Some(access),
+                    Ok((i, access)) => {
+                        self.access[i] = Some(access);
+                        self.probe_progress = self.probe_progress.max(i + 1);
+                    }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(_) => {
                         self.probing = None;
+                        self.probe_progress = LOGS.len();
                         break;
                     }
                 }
@@ -289,21 +319,15 @@ impl SystemLog {
     pub fn show(&mut self, ui: &mut egui::Ui, session: Option<&Backend>) {
         style::page_header(ui, tr("System log"), tr("Read the OPNsense log files this account can access."));
         self.poll();
-        let session = match session {
-            Some(Backend::Direct(s)) => s,
-            Some(_) => {
-                style::empty_state(ui, tr("System logs require a direct OPNsense connection."));
-                return;
-            }
-            None => {
-                self.rows.clear();
-                self.probed = false;
-                style::empty_state(ui, tr("Sign in to OPNsense to read logs."));
-                return;
-            }
+        let Some(backend) = session else {
+            self.rows.clear();
+            self.probed = false;
+            style::empty_state(ui, tr("Sign in to OPNsense to read logs."));
+            return;
         };
+        let remote = backend.is_remote();
         if !self.probed {
-            self.probe(ui.ctx(), session);
+            self.probe(ui.ctx(), backend);
         }
         let shown = (self.log, self.count);
         let scan_all = scans_all(self.log);
@@ -337,17 +361,52 @@ impl SystemLog {
             }
             let idle = self.pending.is_none();
             if ui.add_enabled(idle, style::primary_button(tr("Load"))).clicked() {
-                self.load(ui.ctx(), session, 1);
+                self.load(ui.ctx(), backend, 1);
             }
             let probing = self.probing.is_some();
+            let check_label = if remote {
+                tr("Check access again")
+            } else {
+                tr("Check access")
+            };
             if ui
-                .add_enabled(!probing, egui::Button::new(tr("Check access")))
+                .add_enabled(!probing, egui::Button::new(check_label))
+                .on_hover_text(if remote {
+                    tr("The access check reads one row per log, one after the other.")
+                } else {
+                    ""
+                })
                 .clicked()
             {
-                self.probe(ui.ctx(), session);
+                self.probe(ui.ctx(), backend);
             }
             if probing {
-                ui.label(tr("Checking access…"));
+                if remote {
+                    ui.label(trf(
+                        "Checking log access ({}/{})…",
+                        &[&self.probe_progress, &LOGS.len()],
+                    ));
+                } else {
+                    ui.label(tr("Checking access…"));
+                }
+            }
+            if remote && self.probed && !probing {
+                let (mut readable, mut empty, mut unreadable) = (0, 0, 0);
+                for access in self.access.iter().flatten() {
+                    match access {
+                        Access::Readable => readable += 1,
+                        Access::Empty => empty += 1,
+                        Access::Unreadable(_) => unreadable += 1,
+                    }
+                }
+                ui.label(RichText::new(trf(
+                    "{} readable · {} empty · {} not readable",
+                    &[&readable, &empty, &unreadable],
+                ))
+                .color(style::MUTED));
+                if readable == 0 {
+                    ui.label(RichText::new(tr("This account cannot read any log files.")).color(style::MUTED));
+                }
             }
         });
         let idle = self.pending.is_none();
@@ -357,14 +416,14 @@ impl SystemLog {
                 .add_enabled(idle && self.page > 1, egui::Button::new(tr("◀ Prev")))
                 .clicked()
             {
-                self.load(ui.ctx(), session, self.page - 1);
+                self.load(ui.ctx(), backend, self.page - 1);
             }
             let next = loaded && has_next(self.page, self.count, self.total, self.rows.len());
             if ui
                 .add_enabled(idle && next, egui::Button::new(tr("Next ▶")))
                 .clicked()
             {
-                self.load(ui.ctx(), session, self.page + 1);
+                self.load(ui.ctx(), backend, self.page + 1);
             }
             ui.checkbox(&mut self.auto, tr("Auto-refresh"))
                 .on_hover_text(tr("Reloads page 1 every 10 seconds while this page is open."));
@@ -379,7 +438,7 @@ impl SystemLog {
                 .loaded_at
                 .map_or(Duration::ZERO, |t| REFRESH.saturating_sub(t.elapsed()));
             if due.is_zero() {
-                self.load(ui.ctx(), session, 1);
+                self.load(ui.ctx(), backend, 1);
             } else {
                 ui.ctx().request_repaint_after(due);
             }
@@ -446,6 +505,7 @@ impl SystemLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn unescapes_html_entities_once() {

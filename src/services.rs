@@ -1,5 +1,6 @@
 use crate::backend::Backend;
 use crate::opnsense::Session;
+use crate::remote::RemoteError;
 use crate::style;
 use eframe::egui;
 use egui_extras::Column;
@@ -12,8 +13,22 @@ use crate::i18n::{tr, trf};
 const NO_STOP: [&str; 6] = [
     "dhcpd", "dnsmasq", "unbound", "openvpn", "openssh", "dpinger",
 ];
-const ACTIONS: [(&str, &str); 3] = [("start", "Start"), ("restart", "Restart"), ("stop", "Stop")];
-pub const DIRECT_ONLY: &str = "Services require a direct OPNsense connection.";
+const ACTIONS: [&str; 3] = ["start", "restart", "stop"];
+
+/// German canonical service action is „Starten“; the lease column key `Start` stays „Beginn“.
+fn action_label(action: &str) -> String {
+    match action {
+        "start" => {
+            if crate::i18n::german() {
+                "Starten".into()
+            } else {
+                "Start".into()
+            }
+        }
+        "restart" => tr("Restart").into(),
+        _ => tr("Stop").into(),
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Service {
@@ -22,6 +37,7 @@ pub(crate) struct Service {
     description: String,
     running: bool,
     locked: bool,
+    server_can_stop: Option<bool>,
 }
 fn flag(v: &Value) -> bool {
     match v {
@@ -32,7 +48,10 @@ fn flag(v: &Value) -> bool {
     }
 }
 pub(crate) fn parse(v: &Value) -> Result<Vec<Service>, String> {
-    let rows = v["rows"].as_array().ok_or(tr("Missing service list."))?;
+    let rows = v["rows"]
+        .as_array()
+        .or_else(|| v["services"].as_array())
+        .ok_or(tr("Missing service list."))?;
     Ok(rows
         .iter()
         .filter_map(|r| {
@@ -42,6 +61,7 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Service>, String> {
                 description: r["description"].as_str().unwrap_or_default().into(),
                 running: flag(&r["running"]),
                 locked: flag(&r["locked"]),
+                server_can_stop: r.get("can_stop").and_then(Value::as_bool),
             })
         })
         .collect())
@@ -55,7 +75,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
     })
 }
 fn can_stop(s: &Service) -> bool {
-    !s.locked && !NO_STOP.contains(&s.name.as_str())
+    s.server_can_stop.unwrap_or(true) && !s.locked && !NO_STOP.contains(&s.name.as_str())
 }
 fn state(running: Option<bool>) -> &'static str {
     match running {
@@ -68,11 +88,44 @@ struct Reply {
     rows: Option<Vec<Service>>,
     status: String,
 }
-fn load(session: &Session) -> Result<Vec<Service>, String> {
-    session.services().and_then(|v| parse(&v))
+fn load(backend: &Backend) -> Result<Vec<Service>, String> {
+    backend.services_list().and_then(|v| parse(&v))
 }
-fn act(session: &Session, action: &str, id: &str) -> Reply {
-    let before = match load(session) {
+fn status_line(action: &str, id: &str, before: bool, after: Option<bool>, error: Option<&str>) -> String {
+    let change = format!("{} → {}", tr(state(Some(before))), tr(state(after)));
+    match error {
+        Some(e) => format!("{} {id}: {e} ({change})", action_label(action)),
+        None => format!("{} {id}: {change}", action_label(action)),
+    }
+}
+fn act_direct(session: &Session, before: Vec<Service>, action: &str, id: &str) -> Reply {
+    let Some(row) = before.iter().find(|s| s.id == id).cloned() else {
+        return Reply {
+            rows: Some(before),
+            status: trf("Service {} no longer exists; nothing was sent.", &[&id]),
+        };
+    };
+    if action == "stop" && !can_stop(&row) {
+        return Reply {
+            rows: Some(before),
+            status: trf("Stopping {} is blocked; use Restart instead.", &[&id]),
+        };
+    }
+    let sent = session.service_action(action, id);
+    std::thread::sleep(Duration::from_secs(2)); // give the rc script a moment before re-reading
+    let after = session.services().and_then(|v| parse(&v));
+    let now = after
+        .as_ref()
+        .ok()
+        .and_then(|rows| rows.iter().find(|s| s.id == id))
+        .map(|s| s.running);
+    Reply {
+        status: status_line(action, id, row.running, now, sent.err().as_deref()),
+        rows: after.ok().or(Some(before)),
+    }
+}
+fn act(backend: &Backend, action: &str, id: &str) -> Reply {
+    let before = match load(backend) {
         Ok(rows) => rows,
         Err(status) => return Reply { rows: None, status },
     };
@@ -88,21 +141,43 @@ fn act(session: &Session, action: &str, id: &str) -> Reply {
             status: trf("Stopping {} is blocked; use Restart instead.", &[&id]),
         };
     }
-    let sent = session.service_action(action, id);
-    std::thread::sleep(Duration::from_secs(2)); // give the rc script a moment before re-reading
-    let after = load(session);
-    let now = after
-        .as_ref()
-        .ok()
-        .and_then(|rows| rows.iter().find(|s| s.id == id))
-        .map(|s| s.running);
-    let change = format!("{} → {}", tr(state(Some(row.running))), tr(state(now)));
-    Reply {
-        status: match sent {
-            Ok(_) => format!("{action} {id}: {change}"),
-            Err(e) => format!("{action} {id}: {e} ({change})"),
-        },
-        rows: after.ok().or(Some(before)),
+    match backend {
+        Backend::Direct(session) => act_direct(session, before, action, id),
+        Backend::Remote(remote) => {
+            // A service action is a write: sent once, never retried.
+            let result = remote.services_action(action, id);
+            match result {
+                Ok(v) => {
+                    let after = parse(&v).ok();
+                    let now = after
+                        .as_ref()
+                        .and_then(|rows| rows.iter().find(|s| s.id == id))
+                        .map(|s| s.running);
+                    Reply {
+                        rows: after.or(Some(before)),
+                        status: status_line(action, id, row.running, now, None),
+                    }
+                }
+                Err(RemoteError::Operation(op)) => {
+                    let rows = op.services.as_ref().and_then(|services| {
+                        parse(&serde_json::json!({"services": services})).ok()
+                    });
+                    let message = if op.error.is_empty() {
+                        tr("Unexpected IServ response. Check the IServ address.").to_owned()
+                    } else {
+                        op.error.clone()
+                    };
+                    Reply {
+                        rows: rows.or(Some(before)),
+                        status: status_line(action, id, row.running, None, Some(&message)),
+                    }
+                }
+                Err(e) => Reply {
+                    rows: Some(before),
+                    status: status_line(action, id, row.running, None, Some(&e.user_message())),
+                },
+            }
+        }
     }
 }
 
@@ -112,21 +187,21 @@ pub struct Services {
     query: String,
     status: String,
     pending: Option<mpsc::Receiver<Reply>>,
-    confirm: Option<(&'static str, &'static str, Service)>,
+    confirm: Option<(&'static str, Service)>,
 }
 impl Services {
     fn run(
         &mut self,
         ctx: &egui::Context,
-        session: &Session,
-        job: impl FnOnce(&Session) -> Reply + Send + 'static,
+        backend: &Backend,
+        job: impl FnOnce(&Backend) -> Reply + Send + 'static,
     ) {
         let (tx, rx) = mpsc::channel();
-        let (session, ctx) = (session.clone(), ctx.clone());
+        let (backend, ctx) = (backend.clone(), ctx.clone());
         self.pending = Some(rx);
         self.status = tr("Working…").into();
         std::thread::spawn(move || {
-            let _ = tx.send(job(&session));
+            let _ = tx.send(job(&backend));
             ctx.request_repaint();
         });
     }
@@ -149,21 +224,14 @@ impl Services {
     pub fn show(&mut self, ui: &mut egui::Ui, session: Option<&Backend>) {
         style::page_header(ui, tr("Services"), tr("Start, restart and stop OPNsense services."));
         self.poll();
-        let session = match session {
-            Some(Backend::Direct(s)) => s,
-            Some(_) => {
-                style::empty_state(ui, tr(DIRECT_ONLY));
-                return;
-            }
-            None => {
-                self.rows.clear();
-                self.status.clear();
-                style::empty_state(ui, tr("Sign in to OPNsense to manage services."));
-                return;
-            }
+        let Some(backend) = session else {
+            self.rows.clear();
+            self.status.clear();
+            style::empty_state(ui, tr("Sign in to OPNsense to manage services."));
+            return;
         };
         let idle = self.pending.is_none();
-        let refresh = |s: &Session| match load(s) {
+        let refresh = |b: &Backend| match load(b) {
             Ok(rows) => Reply {
                 status: trf("{} services", &[&rows.len()]),
                 rows: Some(rows),
@@ -171,11 +239,11 @@ impl Services {
             Err(status) => Reply { rows: None, status },
         };
         if idle && self.rows.is_empty() && self.status.is_empty() {
-            self.run(ui.ctx(), session, refresh);
+            self.run(ui.ctx(), backend, refresh);
         }
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(idle, egui::Button::new(tr("Refresh"))).clicked() {
-                self.run(ui.ctx(), session, refresh);
+                self.run(ui.ctx(), backend, refresh);
             }
             ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(tr("Search services")));
             if !idle {
@@ -229,20 +297,21 @@ impl Services {
                         });
                         row.col(|ui| {
                             ui.add_enabled_ui(idle && valid_id(&s.id), |ui| {
-                                for (action, label) in ACTIONS {
+                                for action in ACTIONS {
+                                    let label = action_label(action);
                                     let blocked = action == "stop" && !can_stop(s);
                                     let button = if action == "stop" {
-                                        style::danger_button(tr(label))
+                                        style::danger_button(&label)
                                     } else {
-                                        egui::Button::new(tr(label))
+                                        egui::Button::new(&label)
                                     };
                                     let r = ui.add_enabled(!blocked, button);
                                     if blocked {
                                         r.on_disabled_hover_text(
-                                        tr("Locked or core service: stopping is blocked. Use Restart."),
-                                    );
+                                            tr("Locked or core service: stopping is blocked. Use Restart."),
+                                        );
                                     } else if r.clicked() {
-                                        confirm = Some((action, label, s.clone()));
+                                        confirm = Some((action, s.clone()));
                                     }
                                 }
                             });
@@ -253,7 +322,7 @@ impl Services {
         if confirm.is_some() {
             self.confirm = confirm;
         }
-        let Some((action, label, service)) = &self.confirm else {
+        let Some((action, service)) = &self.confirm else {
             return;
         };
         let (mut go, mut cancel) = (false, false);
@@ -263,16 +332,17 @@ impl Services {
             .resizable(false)
             .show(ui.ctx(), |ui| {
                 let question = match *action {
-                    "start" => "Start service {} ({}) on the firewall?",
-                    "restart" => "Restart service {} ({}) on the firewall?",
-                    _ => "Stop service {} ({}) on the firewall?",
+                    "start" => "Start service {} ({}) on the TFK Router?",
+                    "restart" => "Restart service {} ({}) on the TFK Router?",
+                    _ => "Stop service {} ({}) on the TFK Router?",
                 };
                 ui.label(trf(question, &[&service.description, &service.id]));
                 ui.horizontal(|ui| {
+                    let label = action_label(action);
                     let button = if *action == "stop" {
-                        style::danger_button(tr(label))
+                        style::danger_button(&label)
                     } else {
-                        style::primary_button(tr(label))
+                        style::primary_button(&label)
                     };
                     go = ui.add_enabled(idle, button).clicked();
                     cancel = ui.button(tr("Cancel")).clicked();
@@ -281,7 +351,7 @@ impl Services {
         if go {
             let (action, id) = (*action, service.id.clone());
             self.confirm = None;
-            self.run(ui.ctx(), session, move |s| act(s, action, &id));
+            self.run(ui.ctx(), backend, move |b| act(b, action, &id));
         } else if cancel {
             self.confirm = None;
         }
@@ -308,6 +378,17 @@ mod tests {
             [true, false, false]
         );
         assert!(parse(&serde_json::json!({})).is_err());
+    }
+    #[test]
+    fn parses_remote_service_list_and_respects_can_stop() {
+        let rows = parse(&serde_json::json!({"ok":true,"services":[
+            {"id":"cron","name":"cron","description":"Cron","running":true,"locked":false,"can_stop":true},
+            {"id":"unbound","name":"unbound","description":"DNS","running":true,"locked":false,"can_stop":false}
+        ]}))
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(can_stop(&rows[0]));
+        assert!(!can_stop(&rows[1]));
     }
     #[test]
     fn service_ids_are_plain_path_segments() {

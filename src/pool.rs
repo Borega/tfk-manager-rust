@@ -92,6 +92,12 @@ pub fn usage(range: (Ipv4Addr, Ipv4Addr), statics: &[Lease], dynamic: &[&Dynamic
 /// Grünes Netz and BYOD need a range for usage statistics; Peripherie is optional.
 pub const REQUIRED: usize = 2;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PoolAction {
+    ExportUsage,
+    Save,
+}
+
 #[derive(Default)]
 pub struct Pools {
     pub pools: [Pool; VLANS.len()],
@@ -103,6 +109,8 @@ pub struct Pools {
     pub message: String,
     /// Demo mode keeps everything in memory.
     pub demo: bool,
+    /// Remote mode uses the IServ server's shared pools/ranges/usage.
+    pub remote: bool,
 }
 
 impl Pools {
@@ -138,6 +146,65 @@ impl Pools {
             .collect();
         crate::profile::write(FILE, &json!({"since":self.since,"pools":rows}))
     }
+    /// Replace local pool state with the server's authoritative pools response.
+    pub fn apply_remote(&mut self, v: &Value) -> Result<(), String> {
+        let items = v["items"]
+            .as_array()
+            .ok_or_else(|| crate::i18n::tr("Unexpected IServ response. Check the IServ address.").to_owned())?;
+        let mut seen = [false; VLANS.len()];
+        let mut next_pools: [Pool; VLANS.len()] = Default::default();
+        let mut next_usage: [Option<Usage>; VLANS.len()] = Default::default();
+        for item in items {
+            let label = item["label"].as_str().unwrap_or("");
+            let iface = item["iface"].as_str().unwrap_or("");
+            let Some(i) = VLANS.iter().position(|v| {
+                v.label.eq_ignore_ascii_case(label)
+                    || v.iface.eq_ignore_ascii_case(iface)
+                    || v.aliases.iter().any(|a| a.eq_ignore_ascii_case(iface) || a.eq_ignore_ascii_case(label))
+            }) else {
+                return Err(crate::i18n::trf(
+                    "Unsupported VLAN configuration from IServ: {}",
+                    &[&label],
+                ));
+            };
+            if seen[i] {
+                return Err(crate::i18n::trf(
+                    "Unsupported VLAN configuration from IServ: {}",
+                    &[&label],
+                ));
+            }
+            seen[i] = true;
+            next_pools[i] = Pool {
+                start: item["start"].as_str().unwrap_or("").into(),
+                end: item["end"].as_str().unwrap_or("").into(),
+                peak: item["peak"].as_u64().unwrap_or(0),
+                peak_at: item["peak_at"].as_str().unwrap_or("").into(),
+            };
+            let u = &item["usage"];
+            next_usage[i] = if u.is_object() {
+                Some(Usage {
+                    capacity: u["capacity"].as_u64().unwrap_or(0),
+                    used: u["used"].as_u64().unwrap_or(0),
+                    statics: u["statics"].as_u64().unwrap_or(0),
+                    dynamic: u["dynamic"].as_u64().unwrap_or(0),
+                    clashes: u["clashes"].as_u64().unwrap_or(0),
+                })
+            } else {
+                None
+            };
+        }
+        if seen.iter().any(|s| !s) {
+            return Err(crate::i18n::tr("Unexpected IServ response. Check the IServ address.").into());
+        }
+        self.pools = next_pools;
+        self.usage = next_usage;
+        self.since = v["since"].as_str().unwrap_or("").into();
+        self.message = v["message"].as_str().unwrap_or("").into();
+        for (edit, pool) in self.edit.iter_mut().zip(&self.pools) {
+            *edit = (pool.start.clone(), pool.end.clone());
+        }
+        Ok(())
+    }
     /// Recompute from a complete lease refresh; record new peaks and changed samples.
     pub fn update(&mut self, statics: &[Vec<Lease>; VLANS.len()], dynamic: &[Dynamic]) {
         let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
@@ -168,7 +235,7 @@ impl Pools {
                 changed = true;
             }
             if let Err(e) = crate::profile::append_own(LOG, LOG_HEADER, &lines) {
-                self.message = format!("Could not record usage: {e}");
+                self.message = crate::i18n::trf("Could not record usage: {}", &[&e]);
             }
         }
         if changed && let Err(e) = self.save() {
@@ -212,7 +279,7 @@ impl Pools {
             .max_by_key(|(_, u)| u.percent())
     }
 
-    pub fn ui(&mut self, ui: &mut Ui) {
+    pub fn ui(&mut self, ui: &mut Ui) -> Option<PoolAction> {
         style::section(ui, crate::i18n::tr("Address pool usage"));
         let mut any = false;
         for (i, vlan) in VLANS.iter().enumerate() {
@@ -278,22 +345,25 @@ impl Pools {
             );
         }
         ui.add_space(style::SPACE_SM);
+        let mut action = None;
         ui.horizontal_wrapped(|ui| {
-            if ui.button(crate::i18n::tr("Export usage history…")).clicked()
-                && let Some(path) = rfd::FileDialog::new().set_file_name("usage-history.csv").save_file()
-            {
-                let copy = |src| -> std::io::Result<()> {
-                    let mut text = std::fs::read(src)?;
-                    if !text.starts_with("\u{FEFF}".as_bytes()) {
-                        text.splice(0..0, "\u{FEFF}".bytes());
-                    }
-                    std::fs::write(path, text)
-                };
-                self.message = match crate::profile::own_path(LOG).map(copy) {
-                    Some(Ok(_)) => crate::i18n::tr("Exported usage history.").into(),
-                    Some(Err(e)) => e.to_string(),
-                    None => crate::i18n::tr("No usage recorded yet.").into(),
-                };
+            if ui.button(crate::i18n::tr("Export usage history…")).clicked() {
+                if self.remote {
+                    action = Some(PoolAction::ExportUsage);
+                } else if let Some(path) = rfd::FileDialog::new().set_file_name("usage-history.csv").save_file() {
+                    let copy = |src| -> std::io::Result<()> {
+                        let mut text = std::fs::read(src)?;
+                        if !text.starts_with("\u{FEFF}".as_bytes()) {
+                            text.splice(0..0, "\u{FEFF}".bytes());
+                        }
+                        std::fs::write(path, text)
+                    };
+                    self.message = match crate::profile::own_path(LOG).map(copy) {
+                        Some(Ok(_)) => crate::i18n::tr("Exported usage history.").into(),
+                        Some(Err(e)) => e.to_string(),
+                        None => crate::i18n::tr("No usage recorded yet.").into(),
+                    };
+                }
             }
         });
         egui::CollapsingHeader::new(crate::i18n::tr("Address ranges"))
@@ -301,22 +371,43 @@ impl Pools {
             .show(ui, |ui| {
                 self.ranges_form(ui);
                 if ui.button(crate::i18n::tr("Save ranges")).clicked() {
-                    self.save_ranges();
+                    if self.remote {
+                        if self.validate_edit() {
+                            action = Some(PoolAction::Save);
+                        }
+                    } else {
+                        self.save_ranges();
+                    }
                 }
                 ui.label(RichText::new(crate::i18n::tr("* needed for usage statistics")).small().color(style::MUTED));
             });
         if !self.message.is_empty() {
             ui.label(&self.message);
         }
+        action
     }
-    /// Validate and store the edited ranges; returns whether they were saved.
-    pub fn save_ranges(&mut self) -> bool {
+    pub fn ranges(&self) -> &[(String, String); VLANS.len()] {
+        &self.edit
+    }
+    pub fn validate_edit(&mut self) -> bool {
         for (i, (start, end)) in self.edit.iter().enumerate() {
             let (start, end) = (start.trim(), end.trim());
             if !(start.is_empty() && end.is_empty()) && parse_range(start, end).is_none() {
                 self.message = crate::i18n::trf("Check the IPv4 range for {}.", &[&VLANS[i].label]);
                 return false;
             }
+        }
+        true
+    }
+    pub fn missing_required_ranges(&self) -> bool {
+        self.edit[..REQUIRED]
+            .iter()
+            .any(|(start, end)| parse_range(start, end).is_none())
+    }
+    /// Validate and store the edited ranges; returns whether they were saved.
+    pub fn save_ranges(&mut self) -> bool {
+        if !self.validate_edit() {
+            return false;
         }
         for (pool, (start, end)) in self.pools.iter_mut().zip(&self.edit) {
             let (start, end) = (start.trim(), end.trim());

@@ -20,11 +20,10 @@ Installing update…	Update wird installiert…
 Update available	Update verfügbar
 WORKSPACE	ARBEITSBEREICH
 Direct · {}	Direkt · {}
-Delegated · {}	Delegiert · {}
-Firewall stream · {}	Firewall-Stream · {}
+TFK Router stream · {}	TFK-Router-Stream · {}
 Inventory sync	Inventarabgleich
 Live leases	Aktuelle Leases
-Firewall log	Firewall-Log
+TFK Router log	TFK-Router-Log
 Services	Dienste
 System log	Systemlog
 Network activity	Netzwerkaktivität
@@ -39,28 +38,23 @@ Could not save certificate: {}	Zertifikat konnte nicht gespeichert werden: {}
 API username	API-Benutzername
 API key	API-Schlüssel
 API secret	API-Geheimnis
-Connect to an OPNsense appliance or a delegated server.	Mit einer OPNsense-Firewall oder einem delegierten Server verbinden.
 Connection	Verbindung
-Direct appliance	Direkt zur Firewall
-Delegated server	Delegierter Server
-Server URL	Server-URL
-Appliance URL	Firewall-URL
-https://firewall (port 81 unless given)	https://firewall (Port 81, falls nicht angegeben)
+Direct appliance	Direkt zum TFK Router
+Appliance URL	TFK-Router-URL
+https://tfk-router (port 81 unless given)	https://tfk-router (Port 81, falls nicht angegeben)
 Username	Benutzername
 Password	Passwort
-Proxy shared secret	Gemeinsames Proxy-Geheimnis
-Proxy request audience	Proxy-Zielgruppe (audience)
 Session cookie (optional)	Sitzungscookie (optional)
 Certificate trust	Zertifikatsvertrauen
 System trust	Systemvertrauen
-Select a trusted PEM CA, or the exact appliance certificate in DER form	Eine vertrauenswürdige PEM-CA oder das genaue Firewall-Zertifikat im DER-Format wählen
+Select a trusted PEM CA, or the exact appliance certificate in DER form	Eine vertrauenswürdige PEM-CA oder das genaue TFK-Router-Zertifikat im DER-Format wählen
 Reset	Zurücksetzen
 Forget trusted certificate	Vertrauenswürdiges Zertifikat vergessen
 Remember this connection in the OS credential store	Diese Verbindung im Anmeldeinformationsspeicher des Systems merken
-The appliance certificate changed. Only trust it if you renewed the certificate.	Das Firewall-Zertifikat hat sich geändert. Nur vertrauen, wenn Sie das Zertifikat erneuert haben.
+The appliance certificate changed. Only trust it if you renewed the certificate.	Das TFK-Router-Zertifikat hat sich geändert. Nur vertrauen, wenn Sie das Zertifikat erneuert haben.
 Replace trusted certificate	Vertrauenswürdiges Zertifikat ersetzen
-Trust this appliance	Dieser Firewall vertrauen
-Compare the fingerprint with the appliance before trusting it	Fingerabdruck vor dem Vertrauen mit der Firewall vergleichen
+Trust this appliance	Diesem TFK Router vertrauen
+Compare the fingerprint with the appliance before trusting it	Fingerabdruck vor dem Vertrauen mit dem TFK Router vergleichen
 No application data directory	Kein Anwendungsdatenverzeichnis
 Sign in	Anmelden
 Signing in…	Anmeldung läuft…
@@ -77,7 +71,6 @@ API account saved.	API-Konto gespeichert.
 Certificate	Zertifikat
 API discovery: {}	API-Ermittlung: {}
 API credential store: {}	API-Anmeldespeicher: {}
-Showing local lease and firewall analysis. Server dashboard unavailable: {}. Retry in {}s.	Lokale Lease- und Firewall-Analyse wird angezeigt. Server-Dashboard nicht verfügbar: {}. Neuer Versuch in {} s.
 Connected to OPNsense	Mit OPNsense verbunden
 {} static	{} statisch
 Static leases: {}	Statische Leases: {}
@@ -95,7 +88,6 @@ Export {} CSV…	{} als CSV exportieren…
 Exported {} reservations.	{} Reservierungen exportiert.
 Refreshing live leases…	Aktuelle Leases werden aktualisiert…
 Refreshed live leases.	Aktuelle Leases aktualisiert.
-Restoring delegated session…	Delegierte Sitzung wird wiederhergestellt…
 Loading live OPNsense data…	Aktuelle OPNsense-Daten werden geladen…
 Applying selected static changes…	Ausgewählte statische Änderungen werden angewendet…
 Applying batch and refreshing leases…	Stapel wird angewendet und Leases werden aktualisiert…
@@ -103,7 +95,6 @@ Cancel remaining	Restliche abbrechen
 Live batch results	Laufende Stapelergebnisse
 Last batch results	Letzte Stapelergebnisse
 Connection task stopped.	Verbindungsaufgabe beendet.
-Loaded server analysis.	Serveranalyse geladen.
 Move dynamic lease to static	Dynamisches Lease in statisch umwandeln
 Hostname	Hostname
 IPv4 address	IPv4-Adresse
@@ -121,12 +112,12 @@ Refreshing leases…	Leases werden aktualisiert…
 Move cancelled.	Umwandlung abgebrochen.
 Loading static reservations…	Statische Reservierungen werden geladen…
 Disconnected.	Getrennt.
-What the appliance holds right now: static reservations and dynamic leases. Move a dynamic lease to a reservation or export either list.	Was die Firewall gerade vergeben hat: statische Reservierungen und dynamische Leases. Dynamische Leases in Reservierungen umwandeln oder beide Listen exportieren.
+What the appliance holds right now: static reservations and dynamic leases. Move a dynamic lease to a reservation or export either list.	Was der TFK Router gerade vergeben hat: statische Reservierungen und dynamische Leases. Dynamische Leases in Reservierungen umwandeln oder beide Listen exportieren.
 Refresh static leases	Statische Leases aktualisieren
 Refresh dynamic leases	Dynamische Leases aktualisieren
 Refresh all leases	Alle Leases aktualisieren
 Loading dynamic leases…	Dynamische Leases werden geladen…
-Not signed in to an appliance.	Nicht bei einer Firewall angemeldet.
+Not signed in to an appliance.	Nicht bei einem TFK Router angemeldet.
 Open connection settings	Verbindungseinstellungen öffnen
 Lease operation history	Verlauf der Lease-Vorgänge
 Dynamic leases	Dynamische Leases
@@ -154,8 +145,8 @@ Current reservations	Aktuelle Reservierungen
 Awaiting CSV	Warte auf CSV
 Open CSV…	CSV öffnen…
 Paste…	Einfügen…
-Refresh from appliance	Von der Firewall aktualisieren
-Compare your inventory CSV with the reservations on the appliance, review the differences and apply them as one batch.	Inventar-CSV mit den Reservierungen auf der Firewall vergleichen, Unterschiede prüfen und als einen Stapel anwenden.
+Refresh from appliance	Vom TFK Router aktualisieren
+Compare your inventory CSV with the reservations on the appliance, review the differences and apply them as one batch.	Inventar-CSV mit den Reservierungen auf dem TFK Router vergleichen, Unterschiede prüfen und als einen Stapel anwenden.
 I reviewed the ignored rows. Continue with valid leases.	Ich habe die ignorierten Zeilen geprüft. Mit gültigen Leases fortfahren.
 Review batch…	Stapel prüfen…
 Lease review	Lease-Prüfung
@@ -194,20 +185,19 @@ Rule	Regel
 Count	Anzahl
 Connecting…	Verbinde…
 Streaming	Live
-Firewall stream stale	Firewall-Stream veraltet
+TFK Router stream stale	TFK-Router-Stream veraltet
 Stopped	Gestoppt
-Firewall connection interrupted.	Firewall-Verbindung unterbrochen.
-Firewall event exceeded the supported size.	Firewall-Ereignis überschreitet die unterstützte Größe.
-Firewall stream closed by appliance.	Firewall-Stream von der Firewall geschlossen.
-Missing firewall snapshot	Firewall-Momentaufnahme fehlt
+TFK Router connection interrupted.	TFK-Router-Verbindung unterbrochen.
+TFK Router event exceeded the supported size.	TFK-Router-Ereignis überschreitet die unterstützte Größe.
+TFK Router stream closed by appliance.	TFK-Router-Stream vom TFK Router geschlossen.
 Stop stream	Stream stoppen
 Start live stream	Live-Stream starten
 Clear log	Log leeren
 Sign in to OPNsense to stream events.	Bei OPNsense anmelden, um Ereignisse zu streamen.
-Firewall activity	Firewall-Aktivität
+TFK Router activity	TFK-Router-Aktivität
 Live pass, block and redirect events from OPNsense.	Erlaubte, blockierte und umgeleitete Verbindungen live von OPNsense.
-Search firewall events	Firewall-Ereignisse suchen
-No firewall events yet.	Noch keine Firewall-Ereignisse.
+Search TFK Router events	TFK-Router-Ereignisse suchen
+No TFK Router events yet.	Noch keine TFK-Router-Ereignisse.
 No events match these filters.	Keine Ereignisse entsprechen diesen Filtern.
 Service {} no longer exists; nothing was sent.	Dienst {} existiert nicht mehr; nichts wurde gesendet.
 Stopping {} is blocked; use Restart instead.	Stoppen von {} ist gesperrt; stattdessen neu starten.
@@ -218,9 +208,9 @@ Services require a direct OPNsense connection.	Dienste erfordern eine direkte OP
 {} services	{} Dienste
 Restart	Neu starten
 Stop	Stoppen
-Start service {} ({}) on the firewall?	Dienst {} ({}) auf der Firewall starten?
-Restart service {} ({}) on the firewall?	Dienst {} ({}) auf der Firewall neu starten?
-Stop service {} ({}) on the firewall?	Dienst {} ({}) auf der Firewall stoppen?
+Start service {} ({}) on the TFK Router?	Dienst {} ({}) auf dem TFK Router starten?
+Restart service {} ({}) on the TFK Router?	Dienst {} ({}) auf dem TFK Router neu starten?
+Stop service {} ({}) on the TFK Router?	Dienst {} ({}) auf dem TFK Router stoppen?
 Description	Beschreibung
 Id	ID
 State	Zustand
@@ -255,7 +245,7 @@ Severity	Schweregrad
 Process	Prozess
 Message	Meldung
 Response has no log rows.	Antwort enthält keine Logzeilen.
-Log not readable on this appliance.	Log auf dieser Firewall nicht lesbar.
+Log not readable on this appliance.	Log auf diesem TFK Router nicht lesbar.
 Loading…	Wird geladen…
 Log task stopped.	Log-Aufgabe beendet.
 Log	Log
@@ -264,8 +254,8 @@ System logs require a direct OPNsense connection.	Systemlogs erfordern eine dire
 Sign in to OPNsense to read logs.	Bei OPNsense anmelden, um Logs zu lesen.
 Filter loaded rows	Geladene Zeilen filtern
 Search phrase	Suchbegriff
-Searching this log on the appliance times out, so only the loaded page is filtered.	Die Suche in diesem Log auf der Firewall dauert zu lange, daher wird nur die geladene Seite gefiltert.
-Searched on the appliance when the log is loaded.	Wird beim Laden des Logs auf der Firewall gesucht.
+Searching this log on the appliance times out, so only the loaded page is filtered.	Die Suche in diesem Log auf dem TFK Router dauert zu lange, daher wird nur die geladene Seite gefiltert.
+Searched on the appliance when the log is loaded.	Wird beim Laden des Logs auf dem TFK Router gesucht.
 Rows	Zeilen
 Load	Laden
 Check access	Zugriff prüfen
@@ -276,23 +266,11 @@ Auto-refresh	Automatisch aktualisieren
 Reloads page 1 every 10 seconds while this page is open.	Lädt Seite 1 alle 10 Sekunden neu, solange diese Seite offen ist.
 Export CSV…	CSV exportieren…
 No log entries loaded.	Keine Logeinträge geladen.
-1 hour	1 Stunde
-6 hours	6 Stunden
-24 hours	24 Stunden
-7 days	7 Tage
-30 days	30 Tage
-{} events · {} — {}	{} Ereignisse · {} — {}
-Server trend buckets	Server-Trendintervalle
-Recent server events	Aktuelle Serverereignisse
 Recorded lease changes and batch results.	Aufgezeichnete Lease-Änderungen und Stapelergebnisse.
 Reload history	Verlauf neu laden
 No recorded runs.	Keine aufgezeichneten Durchläufe.
 Export run log…	Durchlauf-Log exportieren…
-Lease and firewall analysis per segment and device.	Lease- und Firewall-Analyse pro Segment und Gerät.
-Server analysis	Serveranalyse
-Refresh dashboard	Dashboard aktualisieren
-Loading server analysis…	Serveranalyse wird geladen…
-No records in this time window.	Keine Einträge in diesem Zeitraum.
+Lease and TFK Router analysis per segment and device.	Lease- und TFK-Router-Analyse pro Segment und Gerät.
 Static	Statisch
 Dynamic	Dynamisch
 high	hoch
@@ -300,13 +278,13 @@ low	niedrig
 medium	mittel
 risk	Risiko
 Unknown private address {} appeared in {} blocked events.	Unbekannte private Adresse {} tauchte in {} blockierten Ereignissen auf.
-{} static devices without observed firewall activity	{} statische Geräte ohne beobachtete Firewall-Aktivität
+{} static devices without observed TFK Router activity	{} statische Geräte ohne beobachtete TFK-Router-Aktivität
 {} · {} of {} active · {} blocks · average risk {}	{} · {} von {} aktiv · {} Blockierungen · durchschnittliches Risiko {}
 Devices by risk ({})	Geräte nach Risiko ({})
 {} · {} · {} identity confidence	{} · {} · Identitätssicherheit {}
 {} passed · {} blocked · last seen {}	{} erlaubt · {} blockiert · zuletzt gesehen {}
 {} · {} blocked	{} · {} blockiert
-Firewall evidence: {} blocks × 6 points	Firewall-Nachweis: {} Blockierungen × 6 Punkte
+TFK Router evidence: {} blocks × 6 points	TFK-Router-Nachweis: {} Blockierungen × 6 Punkte
 {} · {} passed · {} blocked	{} · {} erlaubt · {} blockiert
 Network analysis	Netzwerkanalyse
 Segment health	Zustand der Segmente
@@ -367,32 +345,13 @@ Invalid IP {}	Ungültige IP {}
 Line {}: {}  ({})	Zeile {}: {}  ({})
 OPNsense request failed: {}	OPNsense-Anfrage fehlgeschlagen: {}
 Session expired. Sign in again.	Sitzung abgelaufen. Bitte erneut anmelden.
-Enter the HTTPS address of the appliance.	HTTPS-Adresse der Firewall eingeben.
-The appliance address must use HTTPS.	Die Firewall-Adresse muss HTTPS verwenden.
-Enter the appliance origin, including its port.	Firewall-Adresse inklusive Port eingeben.
-Invalid appliance address.	Ungültige Firewall-Adresse.
+Enter the HTTPS address of the appliance.	HTTPS-Adresse des TFK Routers eingeben.
+The appliance address must use HTTPS.	Die TFK-Router-Adresse muss HTTPS verwenden.
+Enter the appliance origin, including its port.	TFK-Router-Adresse inklusive Port eingeben.
+Invalid appliance address.	Ungültige TFK-Router-Adresse.
 Session expired during the write. Refresh leases to verify the result.	Sitzung während des Schreibens abgelaufen. Leases aktualisieren, um das Ergebnis zu prüfen.
-Missing access token	Zugriffstoken fehlt
-Missing refresh token	Aktualisierungstoken fehlt
-Invalid server URL	Ungültige Server-URL
-Use HTTPS or a local server.	HTTPS oder einen lokalen Server verwenden.
-Invalid server login response	Ungültige Anmeldeantwort des Servers
-Saved server credentials unavailable. Sign in again.	Gespeicherte Serverzugangsdaten nicht verfügbar. Bitte erneut anmelden.
-Missing saved secret	Gespeichertes Geheimnis fehlt
-Missing saved refresh token	Gespeichertes Aktualisierungstoken fehlt
-Server session expired.	Serversitzung abgelaufen.
-No server response. Verify current state.	Keine Serverantwort. Aktuellen Zustand prüfen.
-Invalid server response.	Ungültige Serverantwort.
-Unrecognized delegated operation response.	Unbekannte Antwort auf delegierten Vorgang.
-Missing delegated static lease rows.	Delegierte statische Lease-Zeilen fehlen.
-Invalid lease IP	Ungültige Lease-IP
-Missing MAC	MAC fehlt
-An admin server session is required.	Eine Admin-Serversitzung ist erforderlich.
-Unknown lease operation.	Unbekannter Lease-Vorgang.
-Peripherie changes are not supported by the delegated server.	Änderungen an Peripherie werden vom delegierten Server nicht unterstützt.
-Invalid source VLAN.	Ungültiges Quell-VLAN.
 Unresolved host	Host nicht auflösbar
-The appliance sent no certificate.	Die Firewall hat kein Zertifikat gesendet.
+The appliance sent no certificate.	Der TFK Router hat kein Zertifikat gesendet.
 Saved OPNsense password unavailable in the OS credential store.	Gespeichertes OPNsense-Passwort im Anmeldeinformationsspeicher nicht verfügbar.
 Precheck stopped batch: {}	Vorprüfung hat den Stapel gestoppt: {}
 Cancelled before item {} of {}.	Vor Eintrag {} von {} abgebrochen.
@@ -400,7 +359,7 @@ Skipped · {}: {}	Übersprungen · {}: {}
 OK · {}	OK · {}
 Rejected · {}: {}	Abgelehnt · {}: {}
 Unconfirmed · {}: {}. {} remaining operations skipped.	Unbestätigt · {}: {}. {} verbleibende Vorgänge übersprungen.
-No DHCP range found on the appliance page.	Kein DHCP-Bereich auf der Firewall-Seite gefunden.
+No DHCP range found on the appliance page.	Kein DHCP-Bereich auf der TFK-Router-Seite gefunden.
 * needed for usage statistics	* für die Auslastungsstatistik erforderlich
 Run setup wizard again	Einrichtungsassistent erneut starten
 Detection stopped.	Erkennung abgebrochen.
@@ -409,18 +368,16 @@ Detection stopped.	Erkennung abgebrochen.
 Setup	Einrichtung
 Step {} of {}	Schritt {} von {}
 Welcome	Willkommen
-This wizard connects TFK Manager to your OPNsense firewall and sets the address ranges used for the usage statistics.	Dieser Assistent verbindet TFK Manager mit Ihrer OPNsense-Firewall und legt die Adressbereiche für die Auslastungsstatistik fest.
+This wizard connects TFK Manager to your TFK Router and sets the address ranges used for the usage statistics.	Dieser Assistent verbindet TFK Manager mit Ihrem TFK Router und legt die Adressbereiche für die Auslastungsstatistik fest.
 Next	Weiter
-Sign in with the firewall address and the account you use for the OPNsense web interface. A school server with delegated access also works.	Mit der Firewall-Adresse und dem Konto anmelden, das Sie für die OPNsense-Weboberfläche verwenden. Ein Schulserver mit delegiertem Zugriff funktioniert ebenfalls.
 Back	Zurück
 Connected	Verbunden
 Continue without connection	Ohne Verbindung fortfahren
 Enter the DHCP range (first and last address) of each network. Grünes Netz and BYOD are required: the usage statistics compare their used addresses with these ranges.	DHCP-Bereich (erste und letzte Adresse) jedes Netzes eintragen. Grünes Netz und BYOD sind erforderlich: Die Auslastungsstatistik vergleicht die belegten Adressen mit diesen Bereichen.
-Detect from appliance	Von der Firewall erkennen
+Detect from appliance	Vom TFK Router erkennen
 Check detected values against OPNsense (Services → DHCPv4) before continuing.	Erkannte Werte vor dem Fortfahren mit OPNsense vergleichen (Dienste → DHCPv4).
 Save and continue	Speichern und weiter
 Enter ranges for Grünes Netz and BYOD.	Bereiche für Grünes Netz und BYOD eintragen.
-Ready	Fertig
 Usage for Grünes Netz and BYOD appears at the top of Live leases and in the status bar. Every change is recorded and can be exported as evidence.	Die Auslastung von Grünes Netz und BYOD erscheint oben unter Aktuelle Leases und in der Statusleiste. Jede Änderung wird aufgezeichnet und kann als Nachweis exportiert werden.
 Peaks are only recorded while the app is open and refreshing.	Höchststände werden nur aufgezeichnet, solange die App geöffnet ist und aktualisiert.
 Finish	Abschließen
@@ -451,3 +408,183 @@ Packages	Pakete
 Config changes	Konfigurationsänderungen
 User	Benutzer
 Uptime	Laufzeit
+IServ (remote)	IServ (Remote)
+Connect directly to an OPNsense appliance or remotely through IServ.	Direkt mit einem TFK Router oder aus der Ferne über IServ verbinden.
+IServ connection	IServ-Verbindung
+Use TFK Manager through an IServ instance. The app does not need direct access to the appliance.	TFK Manager über eine IServ-Instanz bedienen. Die App benötigt keinen direkten Zugriff auf den TFK Router.
+IServ address	IServ-Adresse
+https://iserv.schule.de or https://iserv.schule.de/tfk-manager	https://iserv.schule.de oder https://iserv.schule.de/tfk-manager
+Package URL	Paket-URL
+Enter the IServ address with or without the /tfk-manager package path.	IServ-Adresse mit oder ohne Paketpfad /tfk-manager eingeben.
+If no package path is given, /tfk-manager is added.	Ohne Paketpfad wird /tfk-manager ergänzt.
+IServ user	IServ-Benutzer
+TFK Manager {} on {}	TFK Manager {} auf {}
+Checking IServ package…	IServ-Paket wird geprüft…
+TFK Manager {} found on {}.	TFK Manager {} auf {} gefunden.
+TFK Manager was not found at this address. Check the IServ address.	TFK Manager wurde unter dieser Adresse nicht gefunden. IServ-Adresse prüfen.
+No IServ TFK Manager package is running at this address.	Unter dieser Adresse läuft kein TFK-Manager-Paket für IServ.
+Invalid IServ address.	Ungültige IServ-Adresse.
+The IServ address must use HTTPS.	Die IServ-Adresse muss HTTPS verwenden.
+Unexpected IServ response. Check the IServ address.	Unerwartete IServ-Antwort. IServ-Adresse prüfen.
+IServ remote · {}	IServ-Remote · {}
+Connected through IServ as {}	Über IServ verbunden als {}
+IServ instance	IServ-Instanz
+Check IServ connection	IServ-Verbindung prüfen
+An administrator must enable TfkmanagerRemoteEnabled under Administration > Settings > Module: TFK Manager and run iservchk.	Ein Administrator muss TfkmanagerRemoteEnabled unter Verwaltung > Einstellungen > Modul: TFK Manager aktivieren und iservchk ausführen.
+Sign-in is handled by IServ; OPNsense credentials are only sent to IServ.	Die Anmeldung erfolgt über IServ; OPNsense-Zugangsdaten werden nur an IServ gesendet.
+Not paired	Nicht gekoppelt
+Pair this device with IServ to use TFK Manager remotely.	Dieses Gerät mit IServ koppeln, um TFK Manager aus der Ferne zu nutzen.
+Pairing…	Kopplung läuft…
+Remote access disabled	Remote-Zugriff deaktiviert
+Access denied	Zugriff verweigert
+Connecting to IServ…	Verbindung zu IServ wird hergestellt…
+OPNsense sign-in required	OPNsense-Anmeldung erforderlich
+Ready	Bereit
+Network error	Netzwerkfehler
+Reconnecting…	Verbindung wird wiederhergestellt…
+Renewing IServ sign-in…	IServ-Anmeldung wird erneuert…
+Checking IServ session…	IServ-Sitzung wird geprüft…
+IServ is not reachable. Check the address and network.	IServ ist nicht erreichbar. Adresse und Netzwerk prüfen.
+Disconnected from IServ.	Von IServ getrennt.
+Pair	Koppeln
+Pair device	Gerät koppeln
+Pair again	Erneut koppeln
+Pairing opens IServ in a secure browser session. After confirmation, this device can use TFK Manager remotely with your OPNsense account.	Zum Koppeln wird IServ in einer sicheren Browser-Sitzung geöffnet. Nach der Bestätigung kann dieses Gerät TFK Manager mit Ihrem OPNsense-Zugang aus der Ferne nutzen.
+This app wants to connect to this IServ and use TFK Manager remotely.	Die App möchte sich mit diesem IServ verbinden und TFK Manager aus der Ferne bedienen.
+After pairing, the app can read and change leases with your OPNsense access until it is revoked under Devices.	Nach dem Koppeln kann die App mit Ihrem OPNsense-Zugang Leases lesen und ändern, solange sie unter „Geräte“ nicht widerrufen wird.
+Device name	Gerätename
+Opening IServ sign-in…	IServ-Anmeldung wird geöffnet…
+The pairing page opens in the browser. Sign in to IServ there and choose “Pair”.	Die Kopplungsseite wird im Browser geöffnet. Dort mit IServ anmelden und „Koppeln“ wählen.
+Pairing cancelled.	Kopplung abgebrochen.
+Pairing failed. Please try again.	Kopplung fehlgeschlagen. Bitte erneut versuchen.
+Pairing was cancelled on IServ.	Die Kopplung wurde auf dem IServ abgebrochen.
+The pairing page did not return a code. Please start pairing again.	Die Kopplungsseite hat keinen Code zurückgegeben. Bitte die Kopplung erneut starten.
+The pairing response could not be verified. Please start pairing again.	Die Kopplungsantwort konnte nicht geprüft werden. Bitte die Kopplung erneut starten.
+Pairing was rejected ({}). Please start pairing again.	Die Kopplung wurde abgelehnt ({}). Bitte die Kopplung erneut starten.
+Device paired.	Gerät gekoppelt.
+IServ sign-in required. Please start pairing again.	IServ-Anmeldung erforderlich. Bitte die Kopplung erneut starten.
+Invalid pairing request. Please start pairing again.	Ungültige Kopplungsanfrage. Bitte die Kopplung erneut starten.
+The session has expired. Please start pairing again.	Die Sitzung ist abgelaufen. Bitte die Kopplung erneut starten.
+No pairing request found. Please start pairing again.	Keine Kopplungsanfrage vorhanden. Bitte die Kopplung erneut starten.
+OPNsense sign-in	OPNsense-Anmeldung
+Sign in with the account used for the OPNsense web interface.	Mit dem Konto anmelden, das für die OPNsense-Weboberfläche verwendet wird.
+The credentials are stored encrypted for this IServ account and used for automatic sign-in to OPNsense.	Die Zugangsdaten werden verschlüsselt für dieses IServ-Konto gespeichert und für die automatische Anmeldung an der OPNsense verwendet.
+The password is only sent to IServ and is not stored on this device.	Das Passwort wird nur an IServ gesendet und nicht auf diesem Gerät gespeichert.
+Connect with saved credentials	Mit gespeicherten Zugangsdaten verbinden
+Connecting to OPNsense…	Verbinde mit OPNsense…
+Not signed in to OPNsense.	Nicht bei OPNsense angemeldet.
+The OPNsense session has expired. Please sign in again.	Die OPNsense-Sitzung ist abgelaufen. Bitte erneut anmelden.
+Enter username and password.	Benutzername und Passwort eingeben.
+OPNsense sign-in failed. Check the username or password.	Anmeldung bei OPNsense fehlgeschlagen. Benutzername oder Passwort prüfen.
+The saved OPNsense sign-in was rejected. Please sign in again.	Die gespeicherte OPNsense-Anmeldung wurde abgelehnt. Bitte erneut anmelden.
+Saved OPNsense credentials are unavailable. Please sign in again.	Gespeicherte OPNsense-Zugangsdaten sind nicht verfügbar. Bitte erneut anmelden.
+Could not connect to OPNsense.	Verbindung zu OPNsense fehlgeschlagen.
+Could not disconnect.	Trennen fehlgeschlagen.
+Disconnected. Saved credentials were kept.	Getrennt. Gespeicherte Zugangsdaten wurden beibehalten.
+Disconnecting ends only this device's OPNsense session; saved credentials are kept.	Trennen beendet nur die OPNsense-Sitzung dieses Geräts; die gespeicherten Zugangsdaten bleiben erhalten.
+Delete saved credentials	Gespeicherte Zugangsdaten löschen
+Delete credentials	Zugangsdaten löschen
+Really delete the saved OPNsense credentials for this IServ account? Automatic sign-in will no longer be possible, and other paired devices will be signed out.	Gespeicherte OPNsense-Zugangsdaten für dieses IServ-Konto wirklich löschen? Die automatische Anmeldung ist danach nicht mehr möglich, und andere gekoppelte Geräte werden abgemeldet.
+Credentials deleted.	Zugangsdaten gelöscht.
+Could not delete credentials.	Zugangsdaten konnten nicht gelöscht werden.
+Saved credentials apply to this IServ account in the web interface and on other paired devices as well.	Gespeicherte Zugangsdaten gelten für dieses IServ-Konto auch in der Weboberfläche und auf anderen gekoppelten Geräten.
+Devices	Geräte
+Paired devices that can use TFK Manager through the remote API.	Gekoppelte Geräte, die TFK Manager über die Remote-API bedienen können.
+This device	Dieses Gerät
+Paired device	Gekoppeltes Gerät
+Created	Erstellt
+Last seen	Zuletzt gesehen
+never	noch nie
+Access valid until	Zugang gültig bis
+Revoke device	Gerät widerrufen
+Really revoke device “{}”? The app will have to be paired again.	Gerät „{}“ wirklich widerrufen? Die App muss danach neu gekoppelt werden.
+Device revoked.	Gerät widerrufen.
+Could not revoke device: {}	Gerät konnte nicht widerrufen werden: {}
+Could not load devices: {}	Geräte konnten nicht geladen werden: {}
+No paired devices.	Keine gekoppelten Geräte.
+Unpair device	Gerät entkoppeln
+Unpair this device? It will no longer be able to access TFK Manager through IServ.	Dieses Gerät entkoppeln? Es kann danach nicht mehr über IServ auf TFK Manager zugreifen.
+Device unpaired.	Gerät entkoppelt.
+Could not unpair device: {}	Gerät konnte nicht entkoppelt werden: {}
+Unpairing revokes this device's access on IServ and deletes its tokens from the keychain.	Beim Entkoppeln wird der Zugang dieses Geräts auf dem IServ widerrufen und die Tokens werden aus dem Schlüsselbund gelöscht.
+Paired devices can also be revoked in the IServ web interface under Devices.	Gekoppelte Geräte können auch in der IServ-Weboberfläche unter „Geräte“ widerrufen werden.
+The device list is only available in the IServ web interface.	Die Geräteliste ist nur in der IServ-Weboberfläche verfügbar.
+The remote API is currently disabled. Devices can only be paired again once TfkmanagerRemoteEnabled = 1 is set and iservchk has been run.	Die Remote-API ist derzeit deaktiviert. Geräte können erst wieder gekoppelt werden, wenn TfkmanagerRemoteEnabled = 1 gesetzt und iservchk ausgeführt wurde.
+Remote access is not enabled on this IServ.	Remote-Zugriff ist auf diesem IServ nicht aktiviert.
+No access to TFK Manager. The IServ account is not in an allowed group or role.	Kein Zugriff auf TFK Manager. Das IServ-Konto ist nicht in einer zulässigen Gruppe oder Rolle.
+The IServ permission could not be checked. Please try again later.	Die IServ-Berechtigung konnte nicht geprüft werden. Bitte später erneut versuchen.
+The IServ sign-in has expired. The connection is being renewed automatically.	Die IServ-Anmeldung ist abgelaufen. Die Verbindung wird automatisch erneuert.
+This device's IServ sign-in is no longer valid. Please pair the device again.	Die IServ-Anmeldung dieses Geräts ist nicht mehr gültig. Bitte das Gerät erneut koppeln.
+The IServ sign-in has expired. Please pair the device again.	Die IServ-Anmeldung ist abgelaufen. Bitte das Gerät erneut koppeln.
+The pairing code is invalid or has expired. Please start pairing again.	Der Kopplungscode ist ungültig oder abgelaufen. Bitte die Kopplung erneut starten.
+The pairing code has expired. Please pair the device again.	Der Kopplungscode ist abgelaufen. Bitte das Gerät erneut koppeln.
+The security check (PKCE) failed. Please pair the device again.	Die Sicherheitsprüfung (PKCE) ist fehlgeschlagen. Bitte das Gerät erneut koppeln.
+Invalid request to the remote API.	Ungültige Anfrage an die Remote-API.
+The request is too large for the remote API.	Die Anfrage ist zu groß für die Remote-API.
+The IServ remote API was not found. Check the IServ address and package version.	Die Remote-API des IServ wurde nicht gefunden. IServ-Adresse und Paketversion prüfen.
+The IServ remote API rejected the request method.	Die Remote-API des IServ hat die Anfrage-Methode abgelehnt.
+The IServ remote API reported an internal error.	Die Remote-API des IServ hat einen internen Fehler gemeldet.
+IServ is not reachable. Check the network and IServ address.	IServ ist nicht erreichbar. Netzwerk und IServ-Adresse prüfen.
+The IServ request timed out.	Zeitüberschreitung bei der IServ-Anfrage.
+The write result is uncertain. Do not retry automatically; refresh the state and verify first.	Das Ergebnis des Schreibvorgangs ist unklar. Nicht automatisch wiederholen; zuerst den Bestand aktualisieren und prüfen.
+The data has changed. Refresh and review again.	Die Daten haben sich geändert. Aktualisieren und erneut prüfen.
+Batch halted	Stapel angehalten
+Batch halted: the result of a write on the appliance is uncertain. Refresh leases and verify the result.	Stapel angehalten: Das Ergebnis eines Schreibvorgangs auf dem TFK Router ist unklar. Leases aktualisieren und das Ergebnis prüfen.
+Batch halted: OPNsense sign-in required. Sign in again, then refresh leases and review the batch again.	Stapel angehalten: OPNsense-Anmeldung erforderlich. Erneut anmelden, danach Leases aktualisieren und den Stapel erneut prüfen.
+Batch halted: connection to the appliance was interrupted. Refresh leases and verify the result.	Stapel angehalten: Verbindung zum TFK Router unterbrochen. Leases aktualisieren und das Ergebnis prüfen.
+Batch halted: this device was revoked. Pair the device again before continuing.	Stapel angehalten: Dieses Gerät wurde widerrufen. Gerät erneut koppeln, bevor weitergearbeitet wird.
+Batch halted: remote access is not enabled on this IServ.	Stapel angehalten: Remote-Zugriff ist auf diesem IServ nicht aktiviert.
+Result uncertain	Ergebnis unklar
+Sign-in required	Anmeldung erforderlich
+Connection interrupted	Verbindung unterbrochen
+Device was revoked	Gerät wurde widerrufen
+The live leases have changed. The prepared batch was discarded. Please prepare the batch again.	Die Live-Leases haben sich geändert. Der vorbereitete Stapel wurde verworfen. Bitte den Stapel erneut vorbereiten.
+Lease changed: {}. Refresh leases and prepare the batch again.	Lease geändert: {}. Leases aktualisieren und den Stapel erneut vorbereiten.
+The write may have been applied on the appliance. Do not retry automatically; first refresh leases and verify the result.	Der Schreibvorgang wurde möglicherweise auf dem TFK Router ausgeführt. Nicht automatisch wiederholen; zuerst Leases aktualisieren und das Ergebnis prüfen.
+The OPNsense sign-in expired during the batch. Do not retry automatically; sign in again, refresh leases and review the batch again.	Die OPNsense-Anmeldung ist während des Stapels abgelaufen. Nicht automatisch wiederholen; erneut anmelden, Leases aktualisieren und den Stapel erneut prüfen.
+Running batch in chunks…	Stapel wird in Teilen ausgeführt…
+{} OK · {} rejected · {} skipped · {} unconfirmed	{} OK · {} abgelehnt · {} übersprungen · {} unbestätigt
+Unfinished batch found	Unvollständiger Stapel gefunden
+A batch was interrupted. Continue it or cancel it so the abort is recorded in the history.	Ein Stapel wurde unterbrochen. Fortsetzen oder abbrechen, damit der Abbruch im Verlauf aufgezeichnet wird.
+Continue batch	Stapel fortsetzen
+Cancel remaining operations? The in-flight write will not be cancelled.	Restliche Vorgänge abbrechen? Der laufende Schreibvorgang wird nicht abgebrochen.
+No active batch.	Kein Stapel aktiv.
+No batch prepared.	Kein Stapel vorbereitet.
+No changes selected.	Keine Änderungen ausgewählt.
+Batch expired (24 hours).	Stapel abgelaufen (24 Stunden).
+Aborted before item {} of {}.	Abgebrochen vor Vorgang {} von {}.
+Aborted before item {} of {} (batch expired).	Abgebrochen vor Vorgang {} von {} (Stapel abgelaufen).
+Aborted before item {} of {} (new batch prepared).	Abgebrochen vor Vorgang {} von {} (neuer Stapel vorbereitet).
+In remote mode, TFK Router events are polled at short intervals instead of using a live stream.	Im Remote-Modus werden TFK-Router-Ereignisse in kurzen Abständen abgefragt statt über einen Live-Stream.
+Events are polled about every 3 seconds; events between two polls may be missed.	Ereignisse werden etwa alle 3 Sekunden abgefragt; zwischen zwei Abfragen können Ereignisse fehlen.
+Start polling	Abfrage starten
+Stop polling	Abfrage stoppen
+Polling	Abfrage läuft
+Waiting to retry	Wartet auf neuen Versuch
+No new events. Retrying in {} s.	Keine neuen Ereignisse. Neuer Versuch in {} s.
+TFK Router polling failed.	TFK-Router-Abfrage fehlgeschlagen.
+TFK Router polling failed. Retrying in {} s.	TFK-Router-Abfrage fehlgeschlagen. Neuer Versuch in {} s.
+TFK Router polling paused after an error ({} s).	TFK-Router-Abfrage nach Fehler pausiert ({} s).
+Next attempt in {} s	Nächster Versuch in {} s
+No new TFK Router events received.	Keine neuen TFK-Router-Ereignisse empfangen.
+TFK Router polling paused.	TFK-Router-Abfrage pausiert.
+Resuming TFK Router polling.	TFK-Router-Abfrage wird fortgesetzt.
+TFK Router polling requires a valid OPNsense sign-in.	Für die TFK-Router-Abfrage ist eine gültige OPNsense-Anmeldung erforderlich.
+Checking log access ({}/{})…	Logzugriff wird geprüft ({}/{})…
+Readable	Lesbar
+Empty	Leer
+Not readable	Nicht lesbar
+Not checked	Nicht geprüft
+{} readable · {} empty · {} not readable	{} lesbar · {} leer · {} nicht lesbar
+Could not check log access: {}	Logzugriff konnte nicht geprüft werden: {}
+No entries	Keine Einträge
+This log cannot be accessed	Zugriff auf dieses Log nicht möglich
+This account cannot read any log files.	Dieses Konto kann keine Logdateien lesen.
+The access check reads one row per log, one after the other.	Die Zugriffsprüfung liest pro Log eine Zeile, nacheinander.
+Check access again	Zugriff erneut prüfen
+Setup complete	Fertig
+Unsupported VLAN configuration from IServ: {}	Nicht unterstützte VLAN-Konfiguration von IServ: {}
+retry in {}s	neuer Versuch in {} s
+{} filtered	{} gefiltert
+Import from IServ	Aus IServ importieren
+Could not record usage: {}	Auslastung konnte nicht aufgezeichnet werden: {}

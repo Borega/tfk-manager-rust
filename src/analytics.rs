@@ -1,9 +1,18 @@
-use crate::appliance::{Appliance, Reply};
+use crate::appliance::Appliance;
 use crate::backend::Backend;
+use crate::i18n::{tr, trf};
 use crate::style::{self, card};
 use eframe::egui::{self, RichText, Ui};
-#[allow(unused_imports)]
-use crate::i18n::{tr, trf};
+
+fn localize_segment(label: &str) -> String {
+    if let Some(rest) = label.strip_prefix("Statisch ") {
+        format!("{} {rest}", tr("Static"))
+    } else if let Some(rest) = label.strip_prefix("Dynamisch ") {
+        format!("{} {rest}", tr("Dynamic"))
+    } else {
+        label.to_owned()
+    }
+}
 
 impl Appliance {
     pub fn history_ui(&mut self, ui: &mut Ui) {
@@ -12,6 +21,60 @@ impl Appliance {
             tr("Run history"),
             tr("Recorded lease changes and batch results."),
         );
+        let remote = self.session.as_ref().is_some_and(Backend::is_remote);
+        if remote {
+            if !self.remote_history_loaded && self.pending.is_none() {
+                self.load_remote_history(ui.ctx().clone());
+            }
+            if ui.button(tr("Reload history")).clicked() && self.pending.is_none() {
+                self.remote_history_loaded = false;
+                self.remote_history = None;
+                self.load_remote_history(ui.ctx().clone());
+            }
+            if !self.message.is_empty() {
+                ui.label(RichText::new(&self.message).color(style::MUTED));
+            }
+            let Some(rows) = &self.remote_history else {
+                style::empty_state(ui, tr("Loading…"));
+                return;
+            };
+            if rows.is_empty() {
+                style::empty_state(ui, tr("No recorded runs."));
+            }
+            let mut export: Option<(String, String)> = None;
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for (i, entry) in rows.iter().enumerate() {
+                    let date = if entry.user.is_empty() {
+                        entry.timestamp.clone()
+                    } else {
+                        format!("{} · {}: {}", entry.timestamp, tr("User"), entry.user)
+                    };
+                    egui::CollapsingHeader::new(&date)
+                        .id_salt(i)
+                        .show(ui, |ui| {
+                            if ui.button(tr("Export run log…")).clicked()
+                                && let Some(path) = rfd::FileDialog::new()
+                                    .set_file_name("run-log.txt")
+                                    .save_file()
+                                && let Err(error) = std::fs::write(
+                                    path,
+                                    format!("{}\n{}\n", entry.timestamp, entry.text),
+                                )
+                            {
+                                export = Some((
+                                    date.clone(),
+                                    trf("Could not export log: {}", &[&error]),
+                                ));
+                            }
+                            ui.label(&entry.text);
+                        });
+                }
+            });
+            if let Some((date, error)) = export {
+                self.message = format!("{date} · {error}");
+            }
+            return;
+        }
         if ui.button(tr("Reload history")).clicked() {
             self.history = None;
         }
@@ -35,156 +98,165 @@ impl Appliance {
             }
         });
     }
-    pub fn analytics_ui(&mut self, ui: &mut Ui, firewall: &crate::firewall::Firewall) {
-        style::page_header(
-            ui,
-            tr("Network activity"),
-            tr("Lease and firewall analysis per segment and device."),
-        );
-        card(ui, |ui| {
-            crate::analysis::show(ui, self.snapshot.as_ref(), &self.dynamic, firewall)
-        });
-        card(ui, |ui| self.pools.ui(ui));
-        let Some(Backend::Delegated(p)) = self.session.clone() else {
-            return;
-        };
-        style::section(ui, tr("Server analysis"));
-        let mut now = false;
-        ui.horizontal(|ui| {
-            for (i, label) in ["1 hour", "6 hours", "24 hours", "7 days", "30 days"]
-                .iter()
-                .enumerate()
-            {
-                if ui.selectable_value(&mut self.window, i, tr(label)).changed() {
-                    self.analytics = None;
-                    self.dashboard_due = None;
-                }
-            }
-            now = ui
-                .add_enabled(
-                    self.pending.is_none(),
-                    egui::Button::new(tr("Refresh dashboard")),
-                )
-                .clicked();
-        });
-        if self.pending.is_none()
-            && (now
-                || self
-                    .dashboard_due
-                    .is_none_or(|t| t <= std::time::Instant::now()))
+
+    fn remote_analysis_ui(&self, ui: &mut Ui, value: &serde_json::Value) {
+        style::section(ui, tr("Network analysis"));
+        let unknown = value["unknown"].as_array().cloned().unwrap_or_default();
+        if let Some(first) = unknown.first()
+            && first["block"].as_u64().unwrap_or(0) >= 5
         {
-            let hours = [1, 6, 24, 168, 720][self.window];
-            self.run(ui.ctx().clone(), tr("Loading server analysis…"), move || {
-                Ok(match p.analysis(hours) {
-                    Ok(result) => Reply::Analysis(Box::new(result)),
-                    Err(e) => Reply::AnalysisFallback(e),
-                })
-            });
-        }
-        if let Some(t) = self.dashboard_due
-            && t > std::time::Instant::now()
-        {
-            ui.ctx()
-                .request_repaint_after(t.saturating_duration_since(std::time::Instant::now()));
-        }
-        ui.label(RichText::new(&self.message).color(style::MUTED));
-        if let Some(analysis) = &self.analytics {
-            let dashboard = &analysis.dashboard;
-            let health = &analysis.health;
-            for (heading, data, fields) in [
-                (
-                    "Server trend buckets",
-                    &analysis.trends,
-                    ["bucketStart", "sourceType", "bucketGrain", "eventCount"],
-                ),
-                (
-                    "Recent server events",
-                    &analysis.events,
-                    [
-                        "occurredAt",
-                        "sourceType",
-                        "sourceEntityId",
-                        "confidenceState",
-                    ],
-                ),
-            ] {
-                ui.collapsing(tr(heading), |ui| {
-                    if let Some(items) = data["items"].as_array() {
-                        if items.is_empty() {
-                            ui.label(tr("No records in this time window."));
-                        }
-                        egui::ScrollArea::vertical()
-                            .id_salt(heading)
-                            .max_height(180.0)
-                            .show(ui, |ui| {
-                                for item in items {
-                                    let cells = fields.map(|field| match &item[field] {
-                                        serde_json::Value::String(value) => value.clone(),
-                                        other => other.to_string(),
-                                    });
-                                    ui.label(cells.join(" · "));
-                                }
-                            });
-                    }
-                });
-            }
-            let w = &dashboard["window"];
             ui.label(trf(
-                "{} events · {} — {}",
+                "Unknown private address {} appeared in {} blocked events.",
                 &[
-                    &w["eventCount"],
-                    &w["startAt"].as_str().unwrap_or(""),
-                    &w["endAt"].as_str().unwrap_or(""),
+                    &first["ip"].as_str().unwrap_or(""),
+                    &first["block"].as_u64().unwrap_or(0),
                 ],
             ));
-            if let Some(sources) = health["data"]["sources"].as_array() {
-                ui.horizontal_wrapped(|ui| {
-                    for s in sources {
-                        ui.label(format!(
-                            "{} · {}",
-                            s["sourceKey"].as_str().unwrap_or(""),
-                            s["state"].as_str().unwrap_or("")
-                        ));
-                    }
-                });
+        }
+        ui.label(trf(
+            "{} static devices without observed TFK Router activity",
+            &[&value["inactive_static"].as_u64().unwrap_or(0)],
+        ));
+        ui.collapsing(tr("Segment health"), |ui| {
+            for segment in value["segments"].as_array().into_iter().flatten() {
+                let label = localize_segment(segment["label"].as_str().unwrap_or(""));
+                ui.label(trf(
+                    "{} · {} of {} active · {} blocks · average risk {}",
+                    &[
+                        &label,
+                        &segment["active"].as_u64().unwrap_or(0),
+                        &segment["known"].as_u64().unwrap_or(0),
+                        &segment["blocks"].as_u64().unwrap_or(0),
+                        &segment["avg_risk"].as_u64().unwrap_or(0),
+                    ],
+                ));
             }
-            if let Some(figures) = dashboard["dashboards"].as_object() {
-                for figure in figures.values() {
+        });
+        let devices = value["devices"].as_array().cloned().unwrap_or_default();
+        ui.collapsing(
+            trf("Devices by risk ({})", &[&devices.len()]),
+            |ui| {
+                for d in &devices {
+                    let ip = d["ip"].as_str().unwrap_or("");
+                    let name = d["name"].as_str().unwrap_or("");
                     ui.collapsing(
-                        figure["layout"]["title"].as_str().unwrap_or("Series"),
+                        format!("{ip}  {name}  ·  {} {}", tr("risk"), d["risk"].as_u64().unwrap_or(0)),
                         |ui| {
-                            if let Some(traces) = figure["data"].as_array() {
-                                for t in traces {
-                                    if let (Some(x), Some(y)) =
-                                        (t["x"].as_array(), t["y"].as_array())
-                                    {
-                                        let max =
-                                            y.iter().filter_map(|v| v.as_f64()).fold(1.0, f64::max);
-                                        egui::ScrollArea::vertical()
-                                            .id_salt(figure["layout"]["title"].as_str())
-                                            .max_height(150.0)
-                                            .show(ui, |ui| {
-                                                for (label, v) in x.iter().zip(y) {
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(label.as_str().unwrap_or(""));
-                                                        ui.add(
-                                                            egui::ProgressBar::new(
-                                                                (v.as_f64().unwrap_or(0.0) / max)
-                                                                    as f32,
-                                                            )
-                                                            .text(v.to_string())
-                                                            .desired_height(18.0),
-                                                        );
-                                                    });
-                                                }
-                                            });
+                            let confidence = d["confidence"].as_str().unwrap_or("low");
+                            let segment = localize_segment(d["segment_label"].as_str().unwrap_or(""));
+                            ui.label(trf(
+                                "{} · {} · {} identity confidence",
+                                &[&segment, &d["mac"].as_str().unwrap_or(""), &tr(confidence)],
+                            ));
+                            ui.label(trf(
+                                "{} passed · {} blocked · last seen {}",
+                                &[
+                                    &d["pass"].as_u64().unwrap_or(0),
+                                    &d["block"].as_u64().unwrap_or(0),
+                                    &d["last"].as_str().unwrap_or(""),
+                                ],
+                            ));
+                            if let Some(destinations) = d["destinations"].as_array()
+                                && !destinations.is_empty()
+                            {
+                                ui.collapsing(tr("Blocked destinations"), |ui| {
+                                    for dest in destinations {
+                                        ui.label(trf(
+                                            "{} · {} blocked",
+                                            &[
+                                                &dest["ip"].as_str().unwrap_or(""),
+                                                &dest["count"].as_u64().unwrap_or(0),
+                                            ],
+                                        ));
                                     }
-                                }
+                                });
                             }
+                            ui.label(trf(
+                                "TFK Router evidence: {} blocks × 6 points",
+                                &[&d["block"].as_u64().unwrap_or(0)],
+                            ));
                         },
                     );
                 }
+            },
+        );
+        ui.collapsing(tr("Unknown private addresses"), |ui| {
+            for row in unknown.iter().take(12) {
+                ui.label(trf(
+                    "{} · {} passed · {} blocked",
+                    &[
+                        &row["ip"].as_str().unwrap_or(""),
+                        &row["pass"].as_u64().unwrap_or(0),
+                        &row["block"].as_u64().unwrap_or(0),
+                    ],
+                ));
             }
+        });
+    }
+
+    pub fn analytics_ui(&mut self, ui: &mut Ui, firewall: &crate::firewall::Firewall) {
+        let remote = self.session.as_ref().is_some_and(Backend::is_remote);
+        style::page_header(
+            ui,
+            tr("Network activity"),
+            tr(
+                "Lease and TFK Router analysis per segment and device.",
+            ),
+        );
+        if remote && self.snapshot.is_some() && !self.remote_analysis_loaded && self.pending.is_none()
+        {
+            let events: Vec<serde_json::Value> = firewall
+                .events()
+                .map(|(action, endpoints, time)| {
+                    serde_json::json!({
+                        "action": action,
+                        "endpoints": endpoints,
+                        "time": time,
+                    })
+                })
+                .collect();
+            self.load_remote_analysis(ui.ctx().clone(), events);
+        }
+        card(ui, |ui| {
+            if remote {
+                if let Some(value) = self.remote_analysis.clone() {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(
+                                self.pending.is_none(),
+                                egui::Button::new(tr("Refresh")),
+                            )
+                            .clicked()
+                        {
+                            let events: Vec<serde_json::Value> = firewall
+                                .events()
+                                .map(|(action, endpoints, time)| {
+                                    serde_json::json!({
+                                        "action": action,
+                                        "endpoints": endpoints,
+                                        "time": time,
+                                    })
+                                })
+                                .collect();
+                            self.remote_analysis_loaded = false;
+                            self.load_remote_analysis(ui.ctx().clone(), events);
+                        }
+                    });
+                    self.remote_analysis_ui(ui, &value);
+                } else {
+                    crate::analysis::show(ui, self.snapshot.as_ref(), &self.dynamic, firewall);
+                }
+            } else {
+                crate::analysis::show(ui, self.snapshot.as_ref(), &self.dynamic, firewall);
+            }
+        });
+        let mut action = None;
+        card(ui, |ui| action = self.pools.ui(ui));
+        if let Some(action) = action {
+            self.remote_pool_action(ui.ctx().clone(), action);
+        }
+        if !self.message.is_empty() {
+            ui.label(RichText::new(&self.message).color(style::MUTED));
         }
     }
 }

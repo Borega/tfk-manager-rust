@@ -1,5 +1,4 @@
 use crate::backend::Backend;
-use crate::opnsense::Session;
 use crate::style;
 use eframe::egui;
 use egui_extras::Column;
@@ -54,16 +53,16 @@ fn collect(replies: &[Value]) -> Result<Vec<Change>, String> {
 }
 
 /// Version lines from systemInformation plus uptime and last change from systemTime.
-fn product(info: &Value, time: &Value) -> Vec<(&'static str, String)> {
-    let mut out: Vec<(&'static str, String)> = info["versions"]
+fn product(info: &Value, time: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = info["versions"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|v| Some(("Version", v.as_str()?.to_string())))
+        .filter_map(|v| Some(("Version".to_owned(), v.as_str()?.to_string())))
         .collect();
     for (label, key) in [("Uptime", "uptime"), ("Last config change", "config")] {
         if let Some(v) = time[key].as_str() {
-            out.push((label, v.to_string()));
+            out.push((label.to_owned(), v.to_string()));
         }
     }
     out
@@ -86,9 +85,12 @@ fn history(v: &Value) -> Result<Vec<[String; 3]>, String> {
     Ok(rows.iter().filter_map(|e| revision(&e.cells[0], &e.cells[3])).collect())
 }
 
-type Product = Result<Vec<(&'static str, String)>, String>;
-type Reply = (Product, Result<Vec<Change>, String>, Result<Vec<[String; 3]>, String>);
-
+struct Loaded {
+    product: Result<Vec<(String, String)>, String>,
+    changes: Result<Vec<Change>, String>,
+    config: Result<Vec<[String; 3]>, String>,
+    remote_errors: Vec<String>,
+}
 #[derive(Default, PartialEq)]
 enum View {
     #[default]
@@ -96,60 +98,169 @@ enum View {
     Config,
 }
 
+fn map_kind(kind: &str) -> String {
+    match kind {
+        "Aktualisiert" => "Upgraded",
+        "Herabgestuft" => "Downgraded",
+        "Installiert" => "Installed",
+        "Entfernt" => "Removed",
+        other => other,
+    }
+    .to_owned()
+}
+
+fn map_product_label(label: &str) -> String {
+    match label {
+        "Betriebszeit" => "Uptime",
+        "Letzte Konfigurationsänderung" => "Last config change",
+        "Version" => "Version",
+        other => other,
+    }
+    .to_owned()
+}
+
+fn map_remote_error(error: &str) -> String {
+    if let Some(rest) = error.strip_prefix("Version nicht lesbar: ") {
+        trf("Version not readable: {}", &[&rest])
+    } else if let Some(rest) = error.strip_prefix("Paket-Log nicht lesbar: ") {
+        trf("Package log not readable: {}", &[&rest])
+    } else if let Some(rest) = error.strip_prefix("Konfigurationsverlauf nicht lesbar: ") {
+        trf("Config history not readable: {}", &[&rest])
+    } else {
+        error.to_owned()
+    }
+}
+
+fn parse_remote(v: &Value) -> Loaded {
+    let product = v["product"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    Some((
+                        map_product_label(row["label"].as_str()?),
+                        row["value"].as_str().unwrap_or("").to_owned(),
+                    ))
+                })
+                .collect()
+        })
+        .ok_or_else(|| tr("Unexpected IServ response. Check the IServ address.").to_owned());
+    let changes = v["changes"]
+        .as_array()
+        .map(|rows| {
+            let mut out = Vec::new();
+            for row in rows {
+                if let Some(cells) = row["cells"].as_array() {
+                    let mut c = std::array::from_fn(|i| {
+                        cells.get(i).and_then(Value::as_str).unwrap_or("").to_owned()
+                    });
+                    c[2] = map_kind(&c[2]);
+                    let change = Change { cells: c };
+                    if !out.contains(&change) {
+                        out.push(change);
+                    }
+                }
+            }
+            out.sort_by(|a: &Change, b: &Change| b.cells[0].cmp(&a.cells[0]));
+            out
+        })
+        .ok_or_else(|| tr("Unexpected IServ response. Check the IServ address.").to_owned());
+    let config = v["config"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let cells = row["cells"].as_array()?;
+                    Some(std::array::from_fn(|i| {
+                        cells.get(i).and_then(Value::as_str).unwrap_or("").to_owned()
+                    }))
+                })
+                .collect()
+        })
+        .ok_or_else(|| tr("Unexpected IServ response. Check the IServ address.").to_owned());
+    let remote_errors = v["errors"]
+        .as_array()
+        .map(|e| {
+            e.iter()
+                .filter_map(Value::as_str)
+                .map(map_remote_error)
+                .collect()
+        })
+        .unwrap_or_default();
+    Loaded { product, changes, config, remote_errors }
+}
+
 #[derive(Default)]
 pub struct Updates {
-    product: Vec<(&'static str, String)>,
+    product: Vec<(String, String)>,
     changes: Vec<Change>,
     config: Vec<[String; 3]>,
     view: View,
     status: String,
-    pending: Option<mpsc::Receiver<Reply>>,
+    pending: Option<mpsc::Receiver<Result<Loaded, String>>>,
     loaded: bool,
 }
 impl Updates {
-    fn load(&mut self, ctx: &egui::Context, session: &Session) {
+    fn load(&mut self, ctx: &egui::Context, backend: &Backend) {
         let (tx, rx) = mpsc::channel();
-        let (session, ctx) = (session.clone(), ctx.clone());
+        let (backend, ctx) = (backend.clone(), ctx.clone());
         self.pending = Some(rx);
         self.loaded = true;
         self.status = tr("Loading…").into();
         std::thread::spawn(move || {
-            let product = session
-                .system_information()
-                .and_then(|i| Ok(product(&i, &session.system_time()?)));
-            let changes = ["upgraded", "downgraded", "installed"]
-                .iter()
-                .map(|phrase| {
-                    let body = json!({"current": 1, "rowCount": 500, "severity": "", "searchPhrase": phrase});
-                    session.system_log("pkg", &body)
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .and_then(|r| collect(&r));
-            let body = json!({"current": 1, "rowCount": 500, "severity": "", "searchPhrase": "changed configuration"});
-            let config = session.system_log("audit", &body).and_then(|v| history(&v));
-            let _ = tx.send((product, changes, config));
+            let loaded: Result<Loaded, String> = match &backend {
+                Backend::Direct(session) => Ok({
+                    let product = session
+                        .system_information()
+                        .and_then(|i| Ok(product(&i, &session.system_time()?)));
+                    let changes = ["upgraded", "downgraded", "installed"]
+                        .iter()
+                        .map(|phrase| {
+                            let body = json!({"current": 1, "rowCount": 500, "severity": "", "searchPhrase": phrase});
+                            session.system_log("pkg", &body)
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                        .and_then(|r| collect(&r));
+                    let body = json!({"current": 1, "rowCount": 500, "severity": "", "searchPhrase": "changed configuration"});
+                    let config = session.system_log("audit", &body).and_then(|v| history(&v));
+                    Loaded { product, changes, config, remote_errors: vec![] }
+                }),
+                Backend::Remote(remote) => remote
+                    .updates_load()
+                    .map(|v| parse_remote(&v))
+                    .map_err(|e| e.user_message()),
+            };
+            let _ = tx.send(loaded);
             ctx.request_repaint();
         });
     }
     fn poll(&mut self) {
         let Some(rx) = &self.pending else { return };
-        let (product, changes, config) = match rx.try_recv() {
+        let loaded = match rx.try_recv() {
             Ok(r) => r,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(_) => (Err(tr("Update task stopped.").into()), Ok(Vec::new()), Ok(Vec::new())),
+            Err(_) => Err(tr("Update task stopped.").into()),
         };
         self.pending = None;
-        let mut errors = Vec::new();
-        match product {
+        let loaded = match loaded {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        let mut errors = loaded.remote_errors;
+        match loaded.product {
             Ok(p) => self.product = p,
             Err(e) => errors.push(trf("Version not readable: {}", &[&e])),
         }
-        match changes {
+        match loaded.changes {
             Ok(c) => self.changes = c,
             Err(e) => errors.push(trf("Package log not readable: {}", &[&e])),
         }
-        match config {
+        match loaded.config {
             Ok(c) => self.config = c,
+            Err(e) if e.is_empty() => {}
             Err(e) => errors.push(trf("Config history not readable: {}", &[&e])),
         }
         self.status = if errors.is_empty() {
@@ -168,26 +279,19 @@ impl Updates {
             tr("Installed version, every logged package change and the configuration changes in the audit log."),
         );
         self.poll();
-        let session = match session {
-            Some(Backend::Direct(s)) => s,
-            Some(_) => {
-                style::empty_state(ui, tr("Updates require a direct OPNsense connection."));
-                return;
-            }
-            None => {
-                self.loaded = false;
-                (self.product, self.changes, self.config) = Default::default();
-                style::empty_state(ui, tr("Sign in to OPNsense to read updates."));
-                return;
-            }
+        let Some(backend) = session else {
+            self.loaded = false;
+            (self.product, self.changes, self.config) = Default::default();
+            style::empty_state(ui, tr("Sign in to OPNsense to read updates."));
+            return;
         };
         if !self.loaded {
-            self.load(ui.ctx(), session);
+            self.load(ui.ctx(), backend);
         }
         let idle = self.pending.is_none();
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(idle, style::primary_button(tr("Reload"))).clicked() {
-                self.load(ui.ctx(), session);
+                self.load(ui.ctx(), backend);
             }
             if !idle {
                 ui.spinner();
@@ -296,7 +400,7 @@ mod tests {
             &json!({"uptime": "29 Tage", "config": "Sat Dec 5 23:03:26 CET 2026"}),
         );
         assert_eq!(p.len(), 4);
-        assert_eq!(p[0], ("Version", "Schulrouter Plus 4 based on OPNsense 24.7.12_4-amd64".into()));
-        assert_eq!(p[3], ("Last config change", "Sat Dec 5 23:03:26 CET 2026".into()));
+        assert_eq!(p[0], ("Version".to_owned(), "Schulrouter Plus 4 based on OPNsense 24.7.12_4-amd64".into()));
+        assert_eq!(p[3], ("Last config change".to_owned(), "Sat Dec 5 23:03:26 CET 2026".into()));
     }
 }

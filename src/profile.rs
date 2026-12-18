@@ -87,33 +87,6 @@ pub fn pin_file(base: &Url) -> Option<PathBuf> {
     )
 }
 
-/// Server URL, username and proxy request audience.
-pub fn saved_server() -> Option<(String, String, String)> {
-    let v = read("tfk-manager-native/server.json")?;
-    Some((
-        v["address"].as_str()?.into(),
-        v["username"].as_str()?.into(),
-        audience(&v["audience"]),
-    ))
-}
-fn audience(v: &Value) -> String {
-    v.as_str().unwrap_or(crate::backend::DEFAULT_AUDIENCE).into()
-}
-pub fn server() -> Option<(String, String, String)> {
-    if let Some(saved) = saved_server() {
-        return Some(saved);
-    }
-    let data: Value = serde_json::from_slice(
-        &std::fs::read(dirs::data_dir()?.join("com.soesc.tauri-app/settings.json")).ok()?,
-    )
-    .ok()?;
-    Some((
-        data["serverBaseUrl"].as_str()?.into(),
-        data["serverUsername"].as_str()?.into(),
-        audience(&data["proxyRequestAudience"]),
-    ))
-}
-
 fn read(relative: &str) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(dirs::data_dir()?.join(relative)).ok()?).ok()
 }
@@ -151,6 +124,16 @@ pub fn legacy_green_range() -> (String, String, u64) {
 }
 pub fn own_path(file: &str) -> Option<PathBuf> {
     Some(dirs::data_dir()?.join("tfk-manager-native").join(file)).filter(|p| p.exists())
+}
+pub fn remove_own(file: &str) -> Result<(), String> {
+    let dir = dirs::data_dir()
+        .ok_or(tr("No application data directory"))?
+        .join("tfk-manager-native");
+    match std::fs::remove_file(dir.join(file)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 pub fn read_own(file: &str) -> Option<Value> {
     read(&format!("tfk-manager-native/{file}"))
