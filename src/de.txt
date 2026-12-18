@@ -592,5 +592,4 @@ e.g. MacBook Air	z. B. MacBook Air
 Optional name shown in IServ under Devices; leave empty to use Gerät.	Optionaler Name, der auf IServ unter „Geräte“ angezeigt wird; leer lassen für „Gerät“.
 Installer is not signed by a trusted Developer ID Installer certificate.	Der Installer ist nicht mit einem vertrauenswürdigen Developer-ID-Installer-Zertifikat signiert.
 Installer is not notarized.	Der Installer ist nicht notarisiert.
-Installer is not signed by a trusted publisher.	Der Installer ist nicht von einem vertrauenswürdigen Herausgeber signiert.
 Platform installer signature verification is not supported on this system.	Die Signaturprüfung des Installers wird auf diesem System nicht unterstützt.

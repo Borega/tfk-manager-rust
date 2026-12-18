@@ -103,41 +103,6 @@ fn pkg_signature_valid(output: &str, expected_team: Option<&str>) -> bool {
         None => true,
     }
 }
-#[cfg(any(target_os = "windows", test))]
-fn parse_windows_signature_output(output: &str) -> (String, String) {
-    let mut status = String::new();
-    let mut thumbprint = String::new();
-    for line in output.lines() {
-        let line = line.trim();
-        if let Some(v) = line.strip_prefix("status=") {
-            status = v.trim().to_owned();
-        } else if let Some(v) = line.strip_prefix("thumbprint=") {
-            thumbprint = v.trim().to_owned();
-        }
-    }
-    (status, thumbprint)
-}
-#[cfg(any(target_os = "windows", test))]
-fn win_signature_output_valid(output: &str, expected: Option<&str>) -> bool {
-    let (status, thumbprint) = parse_windows_signature_output(output);
-    if !status.eq_ignore_ascii_case("Valid") {
-        return false;
-    }
-    let normalize = |s: &str| {
-        s.chars()
-            .filter(|c| c.is_ascii_hexdigit())
-            .collect::<String>()
-            .to_ascii_uppercase()
-    };
-    let actual = normalize(&thumbprint);
-    if actual.is_empty() {
-        return false;
-    }
-    match expected.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(want) => actual == normalize(want),
-        None => true,
-    }
-}
 #[cfg(target_os = "macos")]
 fn verify_platform_installer(path: &Path) -> Result<(), String> {
     let pkgutil = Command::new("/usr/sbin/pkgutil")
@@ -163,20 +128,8 @@ fn verify_platform_installer(path: &Path) -> Result<(), String> {
     Ok(())
 }
 #[cfg(target_os = "windows")]
-fn verify_platform_installer(path: &Path) -> Result<(), String> {
-    let script = r#"$sig = Get-AuthenticodeSignature -LiteralPath $env:TFK_UPDATE_INSTALLER; Write-Output ("status=" + $sig.Status); if ($sig.SignerCertificate) { Write-Output ("thumbprint=" + $sig.SignerCertificate.Thumbprint) }"#;
-    let output = Command::new("powershell")
-        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script])
-        .env("TFK_UPDATE_INSTALLER", path)
-        .output()
-        .map_err(|e| e.to_string())?;
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    if !output.status.success()
-        || !win_signature_output_valid(&text, option_env!("TFK_WINDOWS_SIGNER_THUMBPRINT"))
-    {
-        return Err(tr("Installer is not signed by a trusted publisher.").into());
-    }
+fn verify_platform_installer(_path: &Path) -> Result<(), String> {
+    // Windows installers are unsigned; the signed update manifest and SHA-256 digest authenticate them.
     Ok(())
 }
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -335,13 +288,4 @@ aahD/ZwKlohTSFpU8ejU1H33TKjunHL0hLFIGa7JWv7Pa3l+/C8byd8lsw5R9hEHQPPIwKQXCdVtDuX8
         ));
     }
 
-    #[test]
-    fn verifies_windows_authenticode_output_and_thumbprint() {
-        let output = "status=Valid\nthumbprint=AB:cd 01 ef\n";
-        assert!(win_signature_output_valid(output, None));
-        assert!(win_signature_output_valid(output, Some("ABCD01EF")));
-        assert!(!win_signature_output_valid(output, Some("FFFFFFFF")));
-        assert!(!win_signature_output_valid("status=NotSigned\n", None));
-        assert!(!win_signature_output_valid("status=Valid\n", None));
-    }
 }

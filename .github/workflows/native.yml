@@ -36,51 +36,16 @@ jobs:
         with:
           persist-credentials: false
       - if: runner.os == 'Windows'
-        env:
-          TFK_SIGNING_THUMBPRINT: ${{ vars.TFK_SIGNING_THUMBPRINT }}
-          TFK_WINDOWS_SIGNER_THUMBPRINT: ${{ vars.TFK_SIGNING_THUMBPRINT }}
-          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $names = @('TFK_SIGNING_THUMBPRINT', 'WINDOWS_CERT_PFX_BASE64', 'WINDOWS_CERT_PASSWORD')
-          $configured = @($names | Where-Object { -not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) })
-          if ($configured.Count -ne 0 -and $configured.Count -ne $names.Count) {
-            throw "Incomplete Windows signing configuration: set all of $($names -join ', ') or none."
-          }
-          $signing = $configured.Count -eq $names.Count
-          if ($signing) {
-            $pfx = Join-Path $env:RUNNER_TEMP 'tfk-signing.pfx'
-            try {
-              [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
-              $pwd = ConvertTo-SecureString $env:WINDOWS_CERT_PASSWORD -AsPlainText -Force
-              Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pwd | Out-Null
-            } finally {
-              Remove-Item $pfx -Force -ErrorAction SilentlyContinue
-            }
-          } else {
-            Write-Host 'Windows signing credentials not configured; building unsigned installer.'
-          }
           cargo build --release --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           choco install nsis --version=3.13.0 -y --no-progress --force
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
           if (!(Test-Path $compiler)) { throw 'NSIS compiler missing after install' }
-          function Sign-ReleaseFile($path) {
-            $cert = Get-Item "Cert:\CurrentUser\My\$env:TFK_SIGNING_THUMBPRINT"
-            $result = Set-AuthenticodeSignature -FilePath $path -Certificate $cert -HashAlgorithm SHA256 -TimestampServer 'https://timestamp.digicert.com'
-            if ($result.Status -ne 'Valid') { throw "Signing failed: $($result.Status)" }
-            $check = Get-AuthenticodeSignature -FilePath $path
-            if ($check.Status -ne 'Valid') { throw "Signature verification failed: $($check.Status)" }
-            if ($check.SignerCertificate.Thumbprint.ToUpperInvariant() -ne $env:TFK_SIGNING_THUMBPRINT.Replace(':', '').ToUpperInvariant()) {
-              throw 'Signer thumbprint mismatch'
-            }
-          }
-          if ($signing) { Sign-ReleaseFile target/release/tfk-manager-native.exe }
           & $compiler /V2 packaging/windows.nsi
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ($signing) { Sign-ReleaseFile target/release/TFK-Manager-Setup.exe }
       - if: runner.os == 'macOS'
         env:
           APPLE_APPLICATION_IDENTITY: ${{ vars.APPLE_APPLICATION_IDENTITY }}
