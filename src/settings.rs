@@ -342,7 +342,7 @@ impl Appliance {
                 ui.label(tr("Device name"));
                 field(
                     ui,
-                    egui::TextEdit::singleline(&mut self.device_name).hint_text("TFK Manager"),
+                    egui::TextEdit::singleline(&mut self.device_name).hint_text(tr("e.g. MacBook Air")),
                 );
                 ui.end_row();
             });
@@ -357,6 +357,13 @@ impl Appliance {
                 RichText::new(tr("If no package path is given, /tfk-manager is added."))
                     .small()
                     .color(style::MUTED),
+            );
+            ui.label(
+                RichText::new(tr(
+                    "Optional name shown in IServ under Devices; leave empty to use Gerät.",
+                ))
+                .small()
+                .color(style::MUTED),
             );
             ui.add_space(style::SPACE_XS);
             let paired_session = self.session.as_ref().is_some_and(Backend::is_remote);

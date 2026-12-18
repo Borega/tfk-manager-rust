@@ -588,3 +588,5 @@ retry in {}s	neuer Versuch in {} s
 {} filtered	{} gefiltert
 Import from IServ	Aus IServ importieren
 Could not record usage: {}	Auslastung konnte nicht aufgezeichnet werden: {}
+e.g. MacBook Air	z. B. MacBook Air
+Optional name shown in IServ under Devices; leave empty to use Gerät.	Optionaler Name, der auf IServ unter „Geräte“ angezeigt wird; leer lassen für „Gerät“.
