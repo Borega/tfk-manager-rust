@@ -337,8 +337,14 @@ pub struct Meta {
 }
 
 fn same_origin_as(url: &str, probe: &Url) -> Option<Url> {
-    let parsed = Url::parse(url).ok()?;
-    if !https_ok(&parsed) || parsed.origin() != probe.origin() {
+    let parsed = Url::parse(url.trim()).ok()?;
+    if !https_ok(&parsed)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.origin() != probe.origin()
+    {
         return None;
     }
     Some(parsed)
@@ -367,10 +373,10 @@ fn parse_meta(v: &Value, probe: &Url) -> Result<Meta, RemoteError> {
     Ok(Meta {
         product: PRODUCT.into(),
         version,
-        instance: instance.trim_end_matches('/').into(),
+        instance: instance.trim().trim_end_matches('/').into(),
         remote_enabled,
-        api_base: api_base.trim_end_matches('/').into(),
-        pair_url: pair_url.trim_end_matches('/').into(),
+        api_base: api_base.trim().trim_end_matches('/').into(),
+        pair_url: pair_url.trim().trim_end_matches('/').into(),
     })
 }
 
@@ -654,7 +660,7 @@ pub fn base64_encode(data: &[u8]) -> String {
     out
 }
 
-pub fn parse_token_envelope(v: &Value) -> Result<TokenEnvelope, RemoteError> {
+pub fn parse_token_envelope(v: &Value, probe: &Url) -> Result<TokenEnvelope, RemoteError> {
     if v["ok"].as_bool() != Some(true) || v["token_type"].as_str() != Some("Bearer") {
         return Err(RemoteError::UnexpectedResponse);
     }
@@ -680,6 +686,12 @@ pub fn parse_token_envelope(v: &Value) -> Result<TokenEnvelope, RemoteError> {
     let instance = server["instance"].as_str().ok_or(RemoteError::UnexpectedResponse)?;
     let api_base = server["api_base"].as_str().ok_or(RemoteError::UnexpectedResponse)?;
     let pair_url = server["pair_url"].as_str().ok_or(RemoteError::UnexpectedResponse)?;
+    if same_origin_as(instance, probe).is_none()
+        || same_origin_as(api_base, probe).is_none()
+        || same_origin_as(pair_url, probe).is_none()
+    {
+        return Err(RemoteError::UnexpectedResponse);
+    }
     let device_id = device["id"].as_str().ok_or(RemoteError::UnexpectedResponse)?;
     let iserv_user = user["iserv_user"].as_str().ok_or(RemoteError::UnexpectedResponse)?;
     if device_id.is_empty() || iserv_user.is_empty() {
@@ -698,15 +710,24 @@ pub fn parse_token_envelope(v: &Value) -> Result<TokenEnvelope, RemoteError> {
         server: Meta {
             product: PRODUCT.into(),
             version: server["version"].as_str().unwrap_or("").to_owned(),
-            instance: instance.trim_end_matches('/').to_owned(),
+            instance: instance.trim().trim_end_matches('/').to_owned(),
             remote_enabled: true,
-            api_base: api_base.trim_end_matches('/').to_owned(),
-            pair_url: pair_url.trim_end_matches('/').to_owned(),
+            api_base: api_base.trim().trim_end_matches('/').to_owned(),
+            pair_url: pair_url.trim().trim_end_matches('/').to_owned(),
         },
     })
 }
 
 pub fn exchange_token(api_base: &str, code: &str, verifier: &str) -> Result<TokenEnvelope, RemoteError> {
+    let probe = Url::parse(api_base.trim()).map_err(|_| RemoteError::UnexpectedResponse)?;
+    if !https_ok(&probe)
+        || !probe.username().is_empty()
+        || probe.password().is_some()
+        || probe.query().is_some()
+        || probe.fragment().is_some()
+    {
+        return Err(RemoteError::UnexpectedResponse);
+    }
     let url = join_url(api_base, "device/token")?;
     let client = Client::builder()
         .redirect(Policy::none())
@@ -727,7 +748,7 @@ pub fn exchange_token(api_base: &str, code: &str, verifier: &str) -> Result<Toke
         return Err(decode_http_error(status, &text));
     }
     let v: Value = serde_json::from_str(&text).map_err(|_| RemoteError::UnexpectedResponse)?;
-    parse_token_envelope(&v)
+    parse_token_envelope(&v, &probe)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -747,9 +768,9 @@ impl Profile {
     pub fn from_envelope(iserv_url: &str, meta: &Meta, env: &TokenEnvelope) -> Self {
         Self {
             iserv_url: iserv_url.to_owned(),
-            instance: env.server.instance.clone(),
-            api_base: env.server.api_base.clone(),
-            pair_url: env.server.pair_url.clone(),
+            instance: meta.instance.clone(),
+            api_base: meta.api_base.clone(),
+            pair_url: meta.pair_url.clone(),
             version: if meta.version.is_empty() {
                 env.server.version.clone()
             } else {
@@ -792,8 +813,27 @@ impl Profile {
         )
     }
     pub fn remove() -> Result<(), String> {
-        crate::profile::remove_own(PROFILE_FILE)
+        let dir = dirs::data_dir()
+            .ok_or_else(|| "No application data directory".to_owned())?
+            .join("tfk-manager-native");
+        remove_profile_file(&dir.join(PROFILE_FILE))
     }
+}
+fn remove_profile_file(path: &std::path::Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+fn validate_profile(profile: &Profile) -> Result<(), RemoteError> {
+    let probe = normalize_package_url(&profile.iserv_url).map_err(|_| RemoteError::RePair)?;
+    for raw in [&profile.instance, &profile.api_base, &profile.pair_url] {
+        if same_origin_as(raw, &probe).is_none() {
+            return Err(RemoteError::RePair);
+        }
+    }
+    Ok(())
 }
 
 pub trait TokenStore: Send + Sync {
@@ -1283,6 +1323,17 @@ impl Remote {
     }
     pub fn open(profile: Profile) -> Result<Option<Self>, RemoteError> {
         let store = Arc::new(KeyringStore::new(&profile.instance));
+        let result = Self::open_with_store(profile, store);
+        if matches!(result, Err(RemoteError::RePair)) {
+            let _ = Profile::remove();
+        }
+        result
+    }
+    fn open_with_store(profile: Profile, store: Arc<dyn TokenStore>) -> Result<Option<Self>, RemoteError> {
+        if validate_profile(&profile).is_err() {
+            let _ = store.clear();
+            return Err(RemoteError::RePair);
+        }
         let tokens = store.load().map_err(RemoteError::Store)?;
         Ok(tokens.map(|tokens| Self::build(profile, Some(tokens), store)))
     }
@@ -1364,7 +1415,9 @@ impl Remote {
         if tokens.access != used_access {
             return Ok(());
         }
-        let url = join_url(&self.profile().api_base, "device/refresh")?;
+        let profile = self.profile();
+        let trust = normalize_package_url(&profile.iserv_url).map_err(|_| RemoteError::RePair)?;
+        let url = join_url(&profile.api_base, "device/refresh")?;
         let (status, text) = match self.post(
             url.as_str(),
             &json!({"refresh_token": tokens.refresh}),
@@ -1381,7 +1434,7 @@ impl Remote {
         if (200..300).contains(&status) {
             let parsed = serde_json::from_str::<Value>(&text)
                 .map_err(|_| RemoteError::UnexpectedResponse)
-                .and_then(|v| parse_token_envelope(&v));
+                .and_then(|v| parse_token_envelope(&v, &trust));
             let env = match parsed {
                 Ok(env) => env,
                 Err(_) => {
@@ -2277,7 +2330,8 @@ mod tests {
 
     #[test]
     fn token_envelope_ignores_unknown_keys_and_parses_dates() {
-        let env = parse_token_envelope(&token_envelope_json()).unwrap();
+        let probe = Url::parse("https://iserv.example/tfk-manager/remote-api/v1").unwrap();
+        let env = parse_token_envelope(&token_envelope_json(), &probe).unwrap();
         assert_eq!(env.device_id, "0123456789abcdef01234567");
         assert_eq!(env.iserv_user, "muster");
         assert_eq!(env.expires_in, Some(604800));
@@ -2286,7 +2340,49 @@ mod tests {
         assert!(parse_utc("not-a-date").is_none());
         let mut bad = token_envelope_json();
         bad["access_expires_at"] = json!("not-a-date");
-        assert!(parse_token_envelope(&bad).is_err());
+        assert!(parse_token_envelope(&bad, &probe).is_err());
+        for (field, value) in [
+            ("instance", "https://evil.example"),
+            ("api_base", "https://iserv.example:8443/tfk-manager/remote-api/v1"),
+            ("pair_url", "http://iserv.example/tfk-manager/remote/pair"),
+            ("api_base", "https://user:pass@iserv.example/tfk-manager/remote-api/v1"),
+            ("api_base", "https://iserv.example/tfk-manager/remote-api/v1?x=1"),
+            ("pair_url", "https://iserv.example/tfk-manager/remote/pair#frag"),
+        ] {
+            let mut bad = token_envelope_json();
+            bad["server"][field] = json!(value);
+            assert!(parse_token_envelope(&bad, &probe).is_err(), "{field}={value}");
+        }
+    }
+
+    #[test]
+    fn rejects_poisoned_profiles_and_profiles_are_removed_safely() {
+        let store = Arc::new(MemoryStore::default());
+        let tokens = Tokens { access: "access".into(), refresh: "refresh".into() };
+        for (field, value) in [
+            ("instance", "https://evil.example"),
+            ("api_base", "http://iserv.example/tfk-manager/remote-api/v1"),
+            ("pair_url", "https://iserv.example/tfk-manager/remote/pair?x=1"),
+            ("api_base", "https://evil.example/tfk-manager/remote-api/v1"),
+        ] {
+            store.save(&tokens).unwrap();
+            let mut profile = profile_fixture();
+            match field {
+                "instance" => profile.instance = value.into(),
+                "api_base" => profile.api_base = value.into(),
+                _ => profile.pair_url = value.into(),
+            }
+            let dyn_store: Arc<dyn TokenStore> = store.clone();
+            assert!(matches!(Remote::open_with_store(profile, dyn_store), Err(RemoteError::RePair)), "{field}={value}");
+            assert!(store.load().unwrap().is_none(), "{field}={value} tokens cleared");
+        }
+        assert!(validate_profile(&profile_fixture()).is_ok());
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("remote.json");
+        std::fs::write(&path, b"{}").unwrap();
+        remove_profile_file(&path).unwrap();
+        assert!(!path.exists());
+        remove_profile_file(&path).unwrap();
     }
 
     #[test]
@@ -2312,6 +2408,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let base = format!("http://{addr}/tfk-manager/remote-api/v1");
         let mut profile = profile_fixture();
+        profile.iserv_url = format!("http://{addr}");
         profile.api_base = base.clone();
         profile.instance = format!("http://{addr}");
         profile.pair_url = format!("http://{addr}/tfk-manager/remote/pair");
@@ -2432,6 +2529,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let base = format!("http://{addr}/tfk-manager/remote-api/v1");
         let mut profile = profile_fixture();
+        profile.iserv_url = format!("http://{addr}");
         profile.api_base = base.clone();
         profile.instance = format!("http://{addr}");
         let store = Arc::new(MemoryStore::default());

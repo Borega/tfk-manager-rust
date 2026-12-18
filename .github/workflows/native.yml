@@ -1,9 +1,9 @@
 name: Native desktop
 on: [push, pull_request, workflow_dispatch]
-permissions:
-  contents: read
+permissions: {}
 env:
   TFK_RELEASE_REPO: ${{ github.repository }}
+  MINISIGN_SHA256: a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d
 jobs:
   verify:
     strategy:
@@ -11,24 +11,64 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - run: cargo test --release --locked
       - run: cargo clippy --release --locked --all-targets -- -D warnings
+
+  package:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    environment: release
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - if: runner.os == 'Windows'
         env:
           TFK_SIGNING_THUMBPRINT: ${{ vars.TFK_SIGNING_THUMBPRINT }}
+          TFK_WINDOWS_SIGNER_THUMBPRINT: ${{ vars.TFK_SIGNING_THUMBPRINT }}
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in @('TFK_SIGNING_THUMBPRINT', 'WINDOWS_CERT_PFX_BASE64', 'WINDOWS_CERT_PASSWORD')) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) { throw "Missing $name" }
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'tfk-signing.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+            $pwd = ConvertTo-SecureString $env:WINDOWS_CERT_PASSWORD -AsPlainText -Force
+            Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pwd | Out-Null
+          } finally {
+            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
           cargo build --release --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          choco install nsis --version=3.13.0 -y --no-progress --force
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
-          if (!(Test-Path $compiler)) { choco install nsis -y --no-progress }
+          if (!(Test-Path $compiler)) { throw 'NSIS compiler missing after install' }
+          $cert = Get-Item "Cert:\CurrentUser\My\$env:TFK_SIGNING_THUMBPRINT"
           function Sign-ReleaseFile($path) {
-            if (!$env:TFK_SIGNING_THUMBPRINT) { return }
-            $cert = Get-Item "Cert:\CurrentUser\My\$env:TFK_SIGNING_THUMBPRINT"
-            $result = Set-AuthenticodeSignature -FilePath $path -Certificate $cert -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com'
+            $result = Set-AuthenticodeSignature -FilePath $path -Certificate $cert -HashAlgorithm SHA256 -TimestampServer 'https://timestamp.digicert.com'
             if ($result.Status -ne 'Valid') { throw "Signing failed: $($result.Status)" }
+            $check = Get-AuthenticodeSignature -FilePath $path
+            if ($check.Status -ne 'Valid') { throw "Signature verification failed: $($check.Status)" }
+            if ($check.SignerCertificate.Thumbprint.ToUpperInvariant() -ne $env:TFK_SIGNING_THUMBPRINT.Replace(':', '').ToUpperInvariant()) {
+              throw 'Signer thumbprint mismatch'
+            }
           }
           Sign-ReleaseFile target/release/tfk-manager-native.exe
           & $compiler /V2 packaging/windows.nsi
@@ -38,33 +78,75 @@ jobs:
         env:
           APPLE_APPLICATION_IDENTITY: ${{ vars.APPLE_APPLICATION_IDENTITY }}
           APPLE_INSTALLER_IDENTITY: ${{ vars.APPLE_INSTALLER_IDENTITY }}
-          APPLE_NOTARY_PROFILE: ${{ vars.APPLE_NOTARY_PROFILE }}
+          TFK_MACOS_TEAM_ID: ${{ vars.TFK_MACOS_TEAM_ID }}
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
+          set -euo pipefail
+          for name in APPLE_APPLICATION_IDENTITY APPLE_INSTALLER_IDENTITY TFK_MACOS_TEAM_ID APPLE_CERT_P12_BASE64 APPLE_CERT_PASSWORD APPLE_NOTARY_KEY_BASE64 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID; do
+            if [[ -z "${!name:-}" ]]; then echo "Missing $name" >&2; exit 1; fi
+          done
+          KEYCHAIN="$RUNNER_TEMP/tfk-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          NOTARY_KEY="$RUNNER_TEMP/AuthKey_${APPLE_NOTARY_KEY_ID}.p8"
+          cleanup() {
+            security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || true
+            rm -f "$RUNNER_TEMP/tfk-cert.p12" "$NOTARY_KEY"
+          }
+          trap cleanup EXIT
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          python3 -c 'import base64,os,sys; open(sys.argv[1],"wb").write(base64.b64decode(os.environ["APPLE_CERT_P12_BASE64"]))' "$RUNNER_TEMP/tfk-cert.p12"
+          security import "$RUNNER_TEMP/tfk-cert.p12" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          IDENTITIES="$(security find-identity -v)"
+          for id in "$APPLE_APPLICATION_IDENTITY" "$APPLE_INSTALLER_IDENTITY"; do
+            if ! grep -Fq "$id" <<< "$IDENTITIES"; then echo "Identity not found in keychain: $id" >&2; exit 1; fi
+          done
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
-          bash packaging/macos.sh
-          if [[ -n "$APPLE_NOTARY_PROFILE" ]]; then
-            xcrun notarytool submit target/release/TFK-Manager.pkg --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
-            xcrun stapler staple target/release/TFK-Manager.pkg
-          fi
-      - uses: actions/upload-artifact@v4
+          TFK_REQUIRE_SIGNING=1 bash packaging/macos.sh
+          python3 -c 'import base64,os,sys; open(sys.argv[1],"wb").write(base64.b64decode(os.environ["APPLE_NOTARY_KEY_BASE64"]))' "$NOTARY_KEY"
+          chmod 600 "$NOTARY_KEY"
+          RESULT="$(xcrun notarytool submit target/release/TFK-Manager.pkg --key "$NOTARY_KEY" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID" --wait --output-format json)"
+          echo "$RESULT"
+          python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("status")=="Accepted" else 1)' <<< "$RESULT"
+          /usr/bin/stapler staple target/release/TFK-Manager.pkg
+          /usr/bin/stapler validate target/release/TFK-Manager.pkg
+          /usr/sbin/pkgutil --check-signature target/release/TFK-Manager.pkg | tee "$RUNNER_TEMP/pkg-signature.txt"
+          grep -Fq 'Developer ID Installer:' "$RUNNER_TEMP/pkg-signature.txt"
+          grep -Fq "($TFK_MACOS_TEAM_ID)" "$RUNNER_TEMP/pkg-signature.txt"
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: installer-${{ runner.os }}
-          path: |
-            target/release/TFK-Manager.app.tar.gz
-            target/release/TFK-Manager.pkg
-            target/release/TFK-Manager-Setup.exe
+          name: installer-Windows
+          path: target/release/TFK-Manager-Setup.exe
           if-no-files-found: error
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: installer-macOS
+          path: target/release/TFK-Manager.pkg
+          if-no-files-found: error
+
   release:
-    needs: verify
+    needs: package
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: installer-*
           merge-multiple: true
@@ -74,15 +156,23 @@ jobs:
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
         run: |
+          set -euo pipefail
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' ../Cargo.toml | head -1)
           test "v$version" = "$GITHUB_REF_NAME"
           test -n "$MINISIGN_SECRET_KEY"
-          sudo apt-get install -y -qq minisign
+          tools="$RUNNER_TEMP/minisign"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/minisign.tar.gz" https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+          echo "$MINISIGN_SHA256  $tools/minisign.tar.gz" | sha256sum -c -
+          tar -xzf "$tools/minisign.tar.gz" -C "$tools" minisign-linux/x86_64/minisign
+          minisign_bin="$tools/minisign-linux/x86_64/minisign"
+          chmod +x "$minisign_bin"
           jq -n --arg version "$version" --arg win "$(sha256sum TFK-Manager-Setup.exe | cut -d' ' -f1)" --arg mac "$(sha256sum TFK-Manager.pkg | cut -d' ' -f1)" '{version:$version,"TFK-Manager-Setup.exe":$win,"TFK-Manager.pkg":$mac}' > native-update.json
-          key=$(mktemp) && printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
-          minisign -S -s "$key" -m native-update.json -x native-update.minisig -t "file:native-update.json"
-          rm -f "$key"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
+          "$minisign_bin" -S -s "$key" -m native-update.json -x native-update.minisig -t "file:native-update.json"
       - name: Stage release for publication
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --latest --verify-tag --title "TFK Manager Native $GITHUB_REF_NAME" release/TFK-Manager-Setup.exe release/TFK-Manager.pkg release/TFK-Manager.app.tar.gz release/native-update.json release/native-update.minisig
+        run: gh release create "$GITHUB_REF_NAME" --latest --verify-tag --title "TFK Manager Native $GITHUB_REF_NAME" release/TFK-Manager-Setup.exe release/TFK-Manager.pkg release/native-update.json release/native-update.minisig

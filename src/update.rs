@@ -3,7 +3,13 @@ use minisign_verify::{PublicKey, Signature};
 use reqwest::blocking::Client;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{io::Read, process::Command, sync::mpsc, time::Duration};
+use std::{
+    io::Read,
+    path::Path,
+    process::Command,
+    sync::mpsc,
+    time::Duration,
+};
 #[allow(unused_imports)]
 use crate::i18n::{tr, trf};
 
@@ -79,6 +85,104 @@ fn verified_offer(manifest: &[u8], raw: &[u8], key: &str) -> Result<Option<Offer
         digest,
     }))
 }
+#[cfg(any(target_os = "macos", test))]
+fn pkg_signature_valid(output: &str, expected_team: Option<&str>) -> bool {
+    let installer_lines: Vec<&str> = output
+        .lines()
+        .filter(|line| line.contains("Developer ID Installer:"))
+        .collect();
+    if !output.contains("signed by a developer certificate issued by Apple for distribution")
+        || installer_lines.is_empty()
+    {
+        return false;
+    }
+    match expected_team.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(team) => installer_lines
+            .iter()
+            .any(|line| line.contains(&format!("({team})"))),
+        None => true,
+    }
+}
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_signature_output(output: &str) -> (String, String) {
+    let mut status = String::new();
+    let mut thumbprint = String::new();
+    for line in output.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("status=") {
+            status = v.trim().to_owned();
+        } else if let Some(v) = line.strip_prefix("thumbprint=") {
+            thumbprint = v.trim().to_owned();
+        }
+    }
+    (status, thumbprint)
+}
+#[cfg(any(target_os = "windows", test))]
+fn win_signature_output_valid(output: &str, expected: Option<&str>) -> bool {
+    let (status, thumbprint) = parse_windows_signature_output(output);
+    if !status.eq_ignore_ascii_case("Valid") {
+        return false;
+    }
+    let normalize = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_ascii_hexdigit())
+            .collect::<String>()
+            .to_ascii_uppercase()
+    };
+    let actual = normalize(&thumbprint);
+    if actual.is_empty() {
+        return false;
+    }
+    match expected.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(want) => actual == normalize(want),
+        None => true,
+    }
+}
+#[cfg(target_os = "macos")]
+fn verify_platform_installer(path: &Path) -> Result<(), String> {
+    let pkgutil = Command::new("/usr/sbin/pkgutil")
+        .args(["--check-signature"])
+        .arg(path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let mut text = String::from_utf8_lossy(&pkgutil.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&pkgutil.stderr));
+    if !pkgutil.status.success()
+        || !pkg_signature_valid(&text, option_env!("TFK_MACOS_TEAM_ID"))
+    {
+        return Err(tr("Installer is not signed by a trusted Developer ID Installer certificate.").into());
+    }
+    let stapler = Command::new("/usr/bin/stapler")
+        .arg("validate")
+        .arg(path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !stapler.status.success() {
+        return Err(tr("Installer is not notarized.").into());
+    }
+    Ok(())
+}
+#[cfg(target_os = "windows")]
+fn verify_platform_installer(path: &Path) -> Result<(), String> {
+    let script = r#"$sig = Get-AuthenticodeSignature -LiteralPath $env:TFK_UPDATE_INSTALLER; Write-Output ("status=" + $sig.Status); if ($sig.SignerCertificate) { Write-Output ("thumbprint=" + $sig.SignerCertificate.Thumbprint) }"#;
+    let output = Command::new("powershell")
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script])
+        .env("TFK_UPDATE_INSTALLER", path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    if !output.status.success()
+        || !win_signature_output_valid(&text, option_env!("TFK_WINDOWS_SIGNER_THUMBPRINT"))
+    {
+        return Err(tr("Installer is not signed by a trusted publisher.").into());
+    }
+    Ok(())
+}
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn verify_platform_installer(_path: &Path) -> Result<(), String> {
+    Err(tr("Platform installer signature verification is not supported on this system.").into())
+}
 fn install(offer: Offer) -> Result<(), String> {
     let bytes = fetch(INSTALLER, 150 * 1024 * 1024)?;
     if format!("{:x}", Sha256::digest(&bytes)) != offer.digest {
@@ -90,6 +194,13 @@ fn install(offer: Offer) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let path = dir.path().join(INSTALLER);
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    verify_platform_installer(&path)?;
     #[cfg(target_os = "macos")]
     let command = Command::new("open").arg(&path).spawn();
     #[cfg(not(target_os = "macos"))]
@@ -209,5 +320,28 @@ aahD/ZwKlohTSFpU8ejU1H33TKjunHL0hLFIGa7JWv7Pa3l+/C8byd8lsw5R9hEHQPPIwKQXCdVtDuX8
         );
         assert!(verified_offer(b"{}", signature, key).is_err());
         assert!(verified_offer(manifest, signature, KEY).is_err());
+    }
+
+    #[test]
+    fn verifies_macos_pkg_signature_output_and_team() {
+        let output = "Package \"TFK-Manager.pkg\":\n   Status: signed by a developer certificate issued by Apple for distribution\n   Certificate Chain:\n    1. Developer ID Installer: Stadtteilschule Rissen (ABCDE12345)\n";
+        assert!(pkg_signature_valid(output, None));
+        assert!(pkg_signature_valid(output, Some("ABCDE12345")));
+        assert!(!pkg_signature_valid(output, Some("ZZZZZ99999")));
+        assert!(!pkg_signature_valid("Status: no signature", None));
+        assert!(!pkg_signature_valid(
+            "Status: signed by a developer certificate issued by Apple for distribution\n 1. Developer ID Application: X (ABCDE12345)",
+            None
+        ));
+    }
+
+    #[test]
+    fn verifies_windows_authenticode_output_and_thumbprint() {
+        let output = "status=Valid\nthumbprint=AB:cd 01 ef\n";
+        assert!(win_signature_output_valid(output, None));
+        assert!(win_signature_output_valid(output, Some("ABCD01EF")));
+        assert!(!win_signature_output_valid(output, Some("FFFFFFFF")));
+        assert!(!win_signature_output_valid("status=NotSigned\n", None));
+        assert!(!win_signature_output_valid("status=Valid\n", None));
     }
 }

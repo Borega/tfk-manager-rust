@@ -175,9 +175,11 @@ impl Session {
             if let Some(path) = ca {
                 let bytes = std::fs::read(path).map_err(|e| format!("Certificate: {e}"))?;
                 builder = if crate::pin::is_pem(&bytes) {
-                    builder.add_root_certificate(
-                        reqwest::Certificate::from_pem(&bytes).map_err(error)?,
-                    )
+                    builder
+                        .tls_built_in_root_certs(false)
+                        .add_root_certificate(
+                            reqwest::Certificate::from_pem(&bytes).map_err(error)?,
+                        )
                 } else {
                     builder
                         .use_preconfigured_tls(crate::pin::config(bytes)?)
