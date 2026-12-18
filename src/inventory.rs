@@ -100,7 +100,7 @@ impl Status {
             Self::Conflict => "Conflict",
             Self::Same => "Unchanged",
             Self::Duplicate => "Duplicate",
-            Self::Missing => "Existing only",
+            Self::Missing => "Only in TFK",
         }
     }
 }

@@ -337,7 +337,7 @@ New	Neu
 Conflict	Konflikt
 Unchanged	Unverändert
 Duplicate	Doppelt
-Existing only	Nur vorhanden
+Only in TFK	Nur in TFK
 Missing column: {}	Spalte fehlt: {}
 Missing fields: {}	Felder fehlen: {}
 Invalid MAC {}	Ungültige MAC {}

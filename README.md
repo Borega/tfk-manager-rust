@@ -98,7 +98,7 @@ Viele Schulen stoßen an die Grenze ihrer IPv4-Bereiche. Dann vergibt der DHCP-S
 <img src="docs/screenshots/inventarabgleich.png" alt="Inventarabgleich mit Prüfliste" width="760">
 </div>
 
-Die Inventarliste der Schule (CSV mit den Spalten *Name*, *MAC*, *IP*, getrennt durch Semikolon) wird mit den aktuellen Reservierungen des TFK Routers verglichen. Jede Zeile erhält einen Status – **Neu**, **Konflikt**, **Unverändert**, **Doppelt** oder **Nur vorhanden**. Fehlerhafte CSV-Zeilen werden mit Zeilennummer und Grund aufgelistet und müssen vor dem Prüfen bestätigt werden.
+Die Inventarliste der Schule (CSV mit den Spalten *Name*, *MAC*, *IP*, getrennt durch Semikolon) wird mit den aktuellen Reservierungen des TFK Routers verglichen. Jede Zeile erhält einen Status – **Neu**, **Konflikt**, **Unverändert**, **Doppelt** oder **Nur in TFK**. Fehlerhafte CSV-Zeilen werden mit Zeilennummer und Grund aufgelistet und müssen vor dem Prüfen bestätigt werden.
 
 **Stapel prüfen…** zeigt alle geplanten Änderungen. Der **Probelauf** ist voreingestellt; erst nach ausdrücklicher Bestätigung schreibt die App auf den TFK Router – Löschungen zuerst, dann Aktualisierungen und neue Einträge. Jede Zeile wird einzeln protokolliert, ein Abbruch stoppt die restlichen Anfragen. Im IServ-Remote-Betrieb werden CSV-Rohdaten als `text_b64` übertragen (UTF-8/Windows-1252), `source: "iserv"` liest die IServ-Geräteliste, und der Stapel läuft in Teilen über `batch/run`; hält der Stapel an (unklares Ergebnis, Anmeldung nötig, Verbindungsabbruch, Gerät widerrufen, Remote deaktiviert), wird das nicht als Erfolg gewertet und der Bestand aktualisiert.
 
