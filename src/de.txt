@@ -109,10 +109,9 @@ Move to static	In statisch umwandeln
 Cancel	Abbrechen
 Checking reservations before applying…	Reservierungen werden vor dem Anwenden geprüft…
 Refreshing leases…	Leases werden aktualisiert…
-Move cancelled.	Umwandlung abgebrochen.
 Loading static reservations…	Statische Reservierungen werden geladen…
 Disconnected.	Getrennt.
-What the appliance holds right now: static reservations and dynamic leases. Move a dynamic lease to a reservation or export either list.	Was der TFK Router gerade vergeben hat: statische Reservierungen und dynamische Leases. Dynamische Leases in Reservierungen umwandeln oder beide Listen exportieren.
+What the appliance holds right now: static reservations and dynamic leases. Create, edit or delete reservations, move dynamic leases to them, or export either list.	Was der TFK Router gerade vergeben hat: statische Reservierungen und dynamische Leases. Reservierungen anlegen, bearbeiten oder löschen, dynamische Leases umwandeln oder beide Listen exportieren.
 Refresh static leases	Statische Leases aktualisieren
 Refresh dynamic leases	Dynamische Leases aktualisieren
 Refresh all leases	Alle Leases aktualisieren
@@ -325,7 +324,7 @@ Checking release…	Release wird geprüft…
 Download update, close app and open installer	Update herunterladen, App schließen und Installer öffnen
 Downloading and verifying installer…	Installer wird heruntergeladen und geprüft…
 Enter a hostname.	Hostnamen eingeben.
-Invalid dynamic MAC address.	Ungültige dynamische MAC-Adresse.
+Enter a valid MAC address.	Gültige MAC-Adresse eingeben.
 Enter a valid IPv4 address.	Gültige IPv4-Adresse eingeben.
 A static reservation conflicts with this lease. Review the current values.	Eine statische Reservierung steht im Konflikt mit diesem Lease. Aktuelle Werte prüfen.
 Select IP or MAC to update.	IP oder MAC zum Aktualisieren auswählen.
@@ -605,3 +604,16 @@ Not present	Nicht vorhanden
 Each interface can only carry one network.	Jede Schnittstelle kann nur einem Netz zugeordnet werden.
 Confirm assignment	Zuordnung bestätigen
 Detect automatically	Automatisch erkennen
+New static lease	Neues statisches Lease anlegen
+Edit static lease	Statisches Lease bearbeiten
+Delete static lease	Statisches Lease löschen
+Really delete this static lease on the TFK Router?	Dieses statische Lease auf dem TFK Router wirklich löschen?
+Delete lease	Lease löschen
+Update lease	Lease aktualisieren
+Create lease	Lease anlegen
+New lease…	Neues Lease…
+Edit	Bearbeiten
+Static leases	Statische Leases
+No static leases found.	Keine statischen Leases gefunden.
+No reservation selected.	Keine Reservierung ausgewählt.
+This MAC address is reserved more than once in this network. Delete one of the entries first.	Diese MAC-Adresse ist im Netz mehrfach reserviert. Bitte zuerst einen der Einträge löschen.

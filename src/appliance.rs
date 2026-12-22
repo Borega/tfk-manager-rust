@@ -1,5 +1,5 @@
 use crate::backend::Backend;
-use crate::conversion::{self, Action, Draft, Snapshot};
+use crate::conversion::{self, Action, Draft, Kind, Snapshot};
 use crate::i18n::{tr, trf};
 use crate::opnsense::{Dynamic, Session, VLANS};
 use crate::remote::{self, LeasesResponse, Remote, RemoteError, Status as RemoteStatus};
@@ -56,11 +56,6 @@ pub(crate) enum Reply {
         refresh: Option<Result<LeasesResponse, RemoteError>>,
         status: Option<RemoteStatus>,
         fallback: Option<&'static str>,
-    },
-    RemoteMoveInspect {
-        draft: Draft,
-        snapshot: Snapshot,
-        report: Box<Result<remote::MoveReview, RemoteError>>,
     },
     RemoteMoveFinished {
         result: Result<String, RemoteError>,
@@ -154,7 +149,12 @@ pub struct Appliance {
     pub(crate) remote_history_loaded: bool,
     pub(crate) remote_analysis: Option<serde_json::Value>,
     pub(crate) remote_analysis_loaded: bool,
-    remote_move: Option<Result<remote::MoveReview, String>>,
+    /// Entries waiting while the lease that blocks them is edited.
+    return_to: Vec<Draft>,
+    /// Result to show once the waiting entry is open again.
+    note: String,
+    static_network: usize,
+    static_search: String,
     /// Open network assignment: one interface id per network, empty = not present.
     network_choice: Option<[String; VLANS.len()]>,
 }
@@ -210,7 +210,10 @@ impl Default for Appliance {
             remote_history_loaded: false,
             remote_analysis: None,
             remote_analysis_loaded: false,
-            remote_move: None,
+            return_to: Vec::new(),
+            note: String::new(),
+            static_network: 0,
+            static_search: String::new(),
             network_choice: None,
         }
     }
@@ -652,7 +655,7 @@ impl Appliance {
             self.dynamic.clear();
             self.snapshot = None;
             self.draft = None;
-            self.remote_move = None;
+            self.return_to.clear();
             self.pools.clear();
             self.pools.remote = false;
             self.remote_batch_resume = None;
@@ -691,7 +694,7 @@ impl Appliance {
         self.dynamic.clear();
         self.snapshot = None;
         self.draft = None;
-        self.remote_move = None;
+        self.return_to.clear();
         self.activity.clear();
         self.pools.clear();
         self.pools.remote = false;
@@ -821,7 +824,7 @@ impl Appliance {
             Ok(Reply::Inspect(draft, snapshot)) => {
                 self.draft = Some(draft);
                 self.snapshot = Some(snapshot);
-                self.remote_move = None;
+                self.message = std::mem::take(&mut self.note);
             }
             Ok(Reply::ChangedSinceReview(snapshot, message)) => {
                 self.snapshot = Some(snapshot);
@@ -867,7 +870,7 @@ impl Appliance {
                 self.dynamic.clear();
                 self.snapshot = None;
                 self.draft = None;
-                self.remote_move = None;
+                self.return_to.clear();
                 workspace.clear_live_snapshot();
                 self.session = Some(session);
                 self.lease_success = None;
@@ -981,7 +984,7 @@ impl Appliance {
                 self.dynamic.clear();
                 self.snapshot = None;
                 self.draft = None;
-                self.remote_move = None;
+                self.return_to.clear();
                 self.pools.remote = true;
                 if pools.is_none() {
                     self.pools.clear();
@@ -1057,24 +1060,8 @@ impl Appliance {
                     }
                 }
             }
-            Ok(Reply::RemoteMoveInspect {
-                draft,
-                snapshot,
-                report,
-            }) => {
-                self.snapshot = Some(snapshot);
-                self.draft = Some(draft);
-                self.remote_move = Some(match *report {
-                    Ok(report) => Ok(report),
-                    Err(e) => {
-                        self.apply_remote_error_state(&e);
-                        Err(self.remote_error_text(&e))
-                    }
-                });
-            }
             Ok(Reply::RemoteMoveFinished { result, refresh }) => {
                 self.draft = None;
-                self.remote_move = None;
                 let refresh_err = self.apply_refresh_result(refresh);
                 match result {
                     Ok(desc) => {
@@ -1986,6 +1973,8 @@ impl Appliance {
     }
     pub fn disconnect(&mut self) {
         self.session = None;
+        self.draft = None;
+        self.return_to.clear();
         self.last_update = None;
         self.dynamic.clear();
         self.snapshot = None;
@@ -1993,22 +1982,56 @@ impl Appliance {
         self.pools.clear();
         self.message = tr("Disconnected.").into();
     }
-    fn move_dialog(&mut self, ui: &mut Ui) {
-        if self.draft.is_none() || self.snapshot.is_none() {
+    /// Load the current reservations, then open the dialog for `draft`.
+    fn open_draft(&mut self, ctx: egui::Context, draft: Draft) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let label = tr("Checking current static reservations…");
+        match session {
+            Backend::Remote(remote) => self.run(ctx, label, move || {
+                Ok(match remote.leases_refresh() {
+                    Ok(resp) => Reply::Inspect(draft, resp.snapshot),
+                    Err(e) => Reply::RemoteFailed(e),
+                })
+            }),
+            session => self.run(ctx, label, move || {
+                Ok(Reply::Inspect(draft, session.reservation_snapshot()?))
+            }),
+        }
+    }
+    /// Name, address and MAC of a reservation; one dialog for direct and IServ connections. The
+    /// check runs on the loaded reservations and is repeated on fresh ones before writing.
+    fn lease_dialog(&mut self, ui: &mut Ui) {
+        let Some(session) = self.session.clone() else {
+            self.return_to.clear();
+            return;
+        };
+        if self.draft.is_none() && self.pending.is_none() {
+            // The lease in the way is done: go back to the entry it blocked, keeping the result.
+            if let Some(draft) = self.return_to.pop() {
+                let note = std::mem::take(&mut self.message);
+                self.open_draft(ui.ctx().clone(), draft);
+                self.note = note;
+            }
             return;
         }
-        let remote = self.session.as_ref().is_some_and(Backend::is_remote);
-        if remote {
-            self.move_dialog_remote(ui);
-            return;
-        }
+        let idle = self.pending.is_none();
         let (Some(draft), Some(snapshot)) = (&mut self.draft, &self.snapshot) else {
             return;
         };
         let mut selected = None;
+        let mut follow = None;
         let mut cancel = false;
         let width = (ui.ctx().content_rect().width() - 64.0).clamp(240.0, 560.0);
-        egui::Window::new(tr("Move dynamic lease to static"))
+        let title = match draft.kind {
+            Kind::Move => tr("Move dynamic lease to static"),
+            Kind::Create => tr("New static lease"),
+            Kind::Edit(_) => tr("Edit static lease"),
+            Kind::Delete(_) => tr("Delete static lease"),
+        };
+        egui::Window::new(title)
+            .id(egui::Id::unique("lease-dialog"))
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
@@ -2016,115 +2039,148 @@ impl Appliance {
             .show(ui.ctx(), |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 8.0;
-                ui.add_enabled_ui(self.pending.is_none(), |ui| {
+                ui.add_enabled_ui(idle, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.strong(VLANS[draft.network].label);
-                        ui.monospace(&draft.mac);
+                        if draft.kind == Kind::Move {
+                            ui.monospace(&draft.mac);
+                        }
                     });
                     ui.separator();
-                    let hostname = ui.label(tr("Hostname"));
-                    ui.add_sized(
-                        [width, 32.0],
-                        egui::TextEdit::singleline(&mut draft.name)
-                            .desired_width(width)
-                            .font(egui::FontId::proportional(16.0)),
-                    )
-                    .labelled_by(hostname.id);
-                    let ip = ui.label(tr("IPv4 address"));
-                    ui.add_sized(
-                        [width, 32.0],
-                        egui::TextEdit::singleline(&mut draft.ip)
-                            .desired_width(width)
-                            .font(egui::FontId::monospace(16.0)),
-                    )
-                    .labelled_by(ip.id);
-                    ui.add_space(4.0);
-                    let report = conversion::review(draft, snapshot);
-                    let mut suggestion_name = None;
-                    let mut suggestion_ip = None;
-                    for (conflict, label) in [
-                        (report.ip, tr("IP taken")),
-                        (report.name, tr("Name taken")),
-                        (report.mac, tr("MAC taken")),
-                        (report.exists, tr("Already reserved")),
-                    ] {
-                        if let Some(row) = conflict {
-                            ui.colored_label(
-                                style::WARNING,
-                                format!("{}: {} · {} · {}", tr(label), row.label(), row.ip, row.mac),
-                            );
-                        }
-                    }
-                    if let Some(ip) = report.free_ip
-                        && ui.button(trf("Use suggested IP {}", &[&ip])).clicked()
-                    {
-                        suggestion_ip = Some(ip.to_string());
-                    }
-                    if let Some(name) = report.free_name.as_ref()
-                        && ui.button(trf("Use suggested name {}", &[&name])).clicked()
-                    {
-                        suggestion_name = Some(name.clone());
-                    }
-                    if let Some(old) = report.target()
-                        && snapshot.managed[draft.network].contains(old)
-                    {
-                        ui.separator();
-                        ui.strong(trf("Update existing reservation · {}", &[&old.label()]));
-                        ui.label(format!("{}   {}", old.ip, old.mac));
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut draft.update_ip, tr("Update IP"));
-                            ui.checkbox(&mut draft.update_mac, tr("Update MAC"));
-                        });
-                        let action = Action::Update(old.clone());
-                        let plan = conversion::prepare(draft, &action, snapshot);
-                        if let Ok(change) = &plan {
-                            ui.label(&change.description);
-                        } else if let Err(e) = &plan {
+                    if let Kind::Delete(old) = &draft.kind {
+                        ui.label(tr("Really delete this static lease on the TFK Router?"));
+                        ui.strong(old.label());
+                        ui.monospace(format!("{}   {}", old.ip, old.mac));
+                        let plan = conversion::prepare(draft, &Action::Delete, snapshot);
+                        if let Err(e) = &plan {
                             ui.colored_label(style::DANGER, e);
                         }
-                        if ui
-                            .add_enabled(plan.is_ok(), style::primary_button(tr("Update static entry")))
-                            .clicked()
-                        {
-                            selected = Some(action);
+                        ui.horizontal(|ui| {
+                            let button = style::danger_button(tr("Delete lease"));
+                            if ui.add_enabled(plan.is_ok(), button).clicked() {
+                                selected = Some(Action::Delete);
+                            }
+                            cancel = ui.button(tr("Cancel")).clicked();
+                        });
+                    } else {
+                        let edit = |ui: &mut Ui, label: &str, value: &mut String, font: egui::FontId| {
+                            let label = ui.label(label);
+                            let field = egui::TextEdit::singleline(value).desired_width(width).font(font);
+                            ui.add_sized([width, 32.0], field).labelled_by(label.id);
+                        };
+                        edit(ui, tr("Hostname"), &mut draft.name, egui::FontId::proportional(16.0));
+                        edit(ui, tr("IPv4 address"), &mut draft.ip, egui::FontId::monospace(16.0));
+                        if draft.kind != Kind::Move {
+                            edit(ui, tr("MAC address"), &mut draft.mac, egui::FontId::monospace(16.0));
                         }
-                    }
-                    let valid = draft.lease();
-                    if let Err(e) = &valid {
-                        ui.colored_label(style::DANGER, e);
-                    }
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                valid.is_ok() && report.target().is_none(),
-                                style::primary_button(tr("Move to static")),
-                            )
-                            .clicked()
-                        {
-                            selected = Some(Action::Add);
+                        ui.add_space(4.0);
+                        let report = conversion::review(draft, snapshot);
+                        let mut suggestion_name = None;
+                        let mut suggestion_ip = None;
+                        for (conflict, label) in [
+                            (report.ip, tr("IP taken")),
+                            (report.name, tr("Name taken")),
+                            (report.mac, tr("MAC taken")),
+                            (report.exists, tr("Already reserved")),
+                        ] {
+                            let Some(row) = conflict else { continue };
+                            let owner = conversion::owner(snapshot, row, draft.network);
+                            ui.horizontal_wrapped(|ui| {
+                                let mut text = format!("{label}: {} · {} · {}", row.label(), row.ip, row.mac);
+                                if let Some(i) = owner.filter(|&i| i != draft.network) {
+                                    text.push_str(&format!(" · {}", VLANS[i].label));
+                                }
+                                ui.colored_label(style::WARNING, text);
+                                if let Some(i) = owner {
+                                    if ui.button(tr("Edit")).clicked() {
+                                        follow = Some(Draft::edit(i, row));
+                                    }
+                                    if ui.button(tr("Delete")).clicked() {
+                                        follow = Some(Draft::delete(i, row));
+                                    }
+                                }
+                            });
                         }
-                        cancel = ui.button(tr("Cancel")).clicked();
-                    });
-                    if let Some(name) = suggestion_name {
-                        draft.name = name;
-                    }
-                    if let Some(ip) = suggestion_ip {
-                        draft.ip = ip;
+                        if let Some(ip) = report.free_ip
+                            && ui.button(trf("Use suggested IP {}", &[&ip])).clicked()
+                        {
+                            suggestion_ip = Some(ip.to_string());
+                        }
+                        if let Some(name) = report.free_name.as_ref()
+                            && ui.button(trf("Use suggested name {}", &[&name])).clicked()
+                        {
+                            suggestion_name = Some(name.clone());
+                        }
+                        if draft.original().is_none()
+                            && let Some(old) = report.target()
+                            && snapshot.managed[draft.network].contains(old)
+                        {
+                            ui.separator();
+                            ui.strong(trf("Update existing reservation · {}", &[&old.label()]));
+                            ui.label(format!("{}   {}", old.ip, old.mac));
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut draft.update_ip, tr("Update IP"));
+                                ui.checkbox(&mut draft.update_mac, tr("Update MAC"));
+                            });
+                            let action = Action::Update(old.clone());
+                            let plan = conversion::prepare(draft, &action, snapshot);
+                            if let Ok(change) = &plan {
+                                ui.label(&change.description);
+                            } else if let Err(e) = &plan {
+                                ui.colored_label(style::DANGER, e);
+                            }
+                            if ui
+                                .add_enabled(plan.is_ok(), style::primary_button(tr("Update static entry")))
+                                .clicked()
+                            {
+                                selected = Some(action);
+                            }
+                        }
+                        let (action, label) = match draft.kind {
+                            Kind::Edit(_) => (Action::Edit, tr("Update lease")),
+                            Kind::Create => (Action::Add, tr("Create lease")),
+                            _ => (Action::Add, tr("Move to static")),
+                        };
+                        let plan = conversion::prepare(draft, &action, snapshot);
+                        // A conflict is listed above already; name everything else.
+                        if let Err(e) = &plan
+                            && (draft.original().is_some() || report.target().is_none())
+                        {
+                            ui.colored_label(style::DANGER, e);
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(plan.is_ok(), style::primary_button(label)).clicked() {
+                                selected = Some(action);
+                            }
+                            cancel = ui.button(tr("Cancel")).clicked();
+                        });
+                        if let Some(name) = suggestion_name {
+                            draft.name = name;
+                        }
+                        if let Some(ip) = suggestion_ip {
+                            draft.ip = ip;
+                        }
                     }
                     if !self.message.is_empty() {
                         ui.label(&self.message);
                     }
                 })
             });
-        let Some(session) = self.session.clone() else {
-            return;
-        };
-        if let Some(action) = selected {
+        if let Some(next) = follow {
+            self.return_to.push(draft.clone());
+            self.message.clear();
+            self.open_draft(ui.ctx().clone(), next);
+            self.draft = None;
+        } else if let Some(action) = selected {
             let draft = draft.clone();
-            self.run(
-                ui.ctx().clone(),
-                tr("Checking reservations before applying…"),
-                move || {
+            let label = tr("Checking reservations before applying…");
+            match session {
+                Backend::Remote(remote) => self.run(ui.ctx().clone(), label, move || {
+                    let result = remote.move_apply(&draft, action.remote());
+                    let refresh = remote.leases_refresh();
+                    Ok(Reply::RemoteMoveFinished { result, refresh })
+                }),
+                session => self.run(ui.ctx().clone(), label, move || {
                     let fresh = session.reservation_snapshot()?;
                     let change = match conversion::prepare(&draft, &action, &fresh) {
                         Ok(change) => change,
@@ -2134,200 +2190,99 @@ impl Appliance {
                         Ok(()) => Ok(Self::refresh_after(&session, change.description, true)),
                         Err(e) => Ok(Self::refresh_after(&session, e.to_string(), false)),
                     }
-                },
-            );
+                }),
+            }
         } else if cancel {
             self.draft = None;
-            self.run(ui.ctx().clone(), tr("Refreshing leases…"), move || {
-                Ok(Self::refresh_after(
-                    &session,
-                    tr("Move cancelled.").into(),
-                    false,
-                ))
-            });
+            self.message.clear();
         }
     }
-    fn move_dialog_remote(&mut self, ui: &mut Ui) {
-        let remote = self.session.clone();
-        let Some(Backend::Remote(remote)) = remote else {
+    /// The static leases of one network, with actions to create, edit and delete them.
+    fn static_leases(&mut self, ui: &mut Ui, available: &[bool; VLANS.len()]) {
+        let ready = self.batch_destination().is_some();
+        let Some(snapshot) = &self.snapshot else {
             return;
         };
-        let Some(draft) = &mut self.draft else {
-            return;
-        };
-        let mut selected: Option<&'static str> = None;
-        let mut cancel = false;
-        let width = (ui.ctx().content_rect().width() - 64.0).clamp(240.0, 560.0);
-        egui::Window::new(tr("Move dynamic lease to static"))
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(width)
-            .show(ui.ctx(), |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.add_enabled_ui(self.pending.is_none(), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(VLANS[draft.network].label);
-                        ui.monospace(&draft.mac);
-                    });
-                    ui.separator();
-                    let hostname = ui.label(tr("Hostname"));
-                    ui.add_sized(
-                        [width, 32.0],
-                        egui::TextEdit::singleline(&mut draft.name)
-                            .desired_width(width)
-                            .font(egui::FontId::proportional(16.0)),
-                    )
-                    .labelled_by(hostname.id);
-                    let ip = ui.label(tr("IPv4 address"));
-                    ui.add_sized(
-                        [width, 32.0],
-                        egui::TextEdit::singleline(&mut draft.ip)
-                            .desired_width(width)
-                            .font(egui::FontId::monospace(16.0)),
-                    )
-                    .labelled_by(ip.id);
-                    ui.add_space(4.0);
-                    let mut suggestion_name = None;
-                    let mut suggestion_ip = None;
-                    match &self.remote_move {
-                        Some(Ok(report)) => {
-                            for (conflict, label) in [
-                                (report.ip.as_ref(), "IP taken"),
-                                (report.name.as_ref(), "Name taken"),
-                                (report.mac.as_ref(), "MAC taken"),
-                                (report.exists.as_ref(), "Already reserved"),
-                            ] {
-                                if let Some(row) = conflict {
-                                    ui.colored_label(
-                                        style::WARNING,
-                                        format!(
-                                            "{}: {} · {} · {}",
-                                            tr(label),
-                                            row.label(),
-                                            row.ip,
-                                            row.mac
-                                        ),
-                                    );
-                                }
-                            }
-                            if let Some(free) = &report.free_ip
-                                && ui
-                                    .button(trf("Use suggested IP {}", &[free]))
-                                    .clicked()
-                            {
-                                suggestion_ip = Some(free.clone());
-                            }
-                            if let Some(name) = &report.free_name
-                                && ui
-                                    .button(trf("Use suggested name {}", &[name]))
-                                    .clicked()
-                            {
-                                suggestion_name = Some(name.clone());
-                            }
-                            if !report.lease_error.is_empty() {
-                                ui.colored_label(style::DANGER, &report.lease_error);
-                            }
-                            if report.target_on_network
-                                && let Some(old) = &report.target
-                            {
-                                ui.separator();
-                                ui.strong(trf(
-                                    "Update existing reservation · {}",
-                                    &[&old.label()],
-                                ));
-                                ui.label(format!("{}   {}", old.ip, old.mac));
-                                ui.horizontal(|ui| {
-                                    ui.checkbox(&mut draft.update_ip, tr("Update IP"));
-                                    ui.checkbox(&mut draft.update_mac, tr("Update MAC"));
-                                });
-                                if report.update.ok {
-                                    ui.label(&report.update.description);
-                                } else if !report.update.error.is_empty() {
-                                    ui.colored_label(style::DANGER, &report.update.error);
-                                }
-                                if ui
-                                    .add_enabled(
-                                        report.update.ok && draft.lease().is_ok(),
-                                        style::primary_button(tr("Update static entry")),
-                                    )
-                                    .clicked()
-                                {
-                                    selected = Some("update");
-                                }
-                            }
-                            let valid = draft.lease();
-                            if let Err(e) = &valid {
-                                ui.colored_label(style::DANGER, e);
-                            }
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add_enabled(
-                                        report.add.ok
-                                            && report.lease_valid
-                                            && report.target.is_none()
-                                            && valid.is_ok(),
-                                        style::primary_button(tr("Move to static")),
-                                    )
-                                    .clicked()
-                                {
-                                    selected = Some("add");
-                                }
-                                cancel = ui.button(tr("Cancel")).clicked();
-                            });
-                        }
-                        Some(Err(e)) => {
-                            style::error_banner(ui, e);
-                            ui.horizontal(|ui| {
-                                cancel = ui.button(tr("Cancel")).clicked();
-                            });
-                        }
-                        None => {
-                            style::loading(ui, tr("Loading…"));
-                        }
-                    }
-                    if let Some(name) = suggestion_name {
-                        draft.name = name;
-                    }
-                    if let Some(ip) = suggestion_ip {
-                        draft.ip = ip;
-                    }
-                    if !self.message.is_empty() {
-                        ui.label(&self.message);
-                    }
-                })
-            });
-        if let Some(action) = selected {
-            let draft = draft.clone();
-            self.run(
-                ui.ctx().clone(),
-                tr("Checking reservations before applying…"),
-                move || {
-                    let result = remote.move_apply(&draft, action);
-                    let refresh = remote.leases_refresh();
-                    Ok(Reply::RemoteMoveFinished { result, refresh })
-                },
+        if !available[self.static_network] {
+            self.static_network = available.iter().position(|&a| a).unwrap_or(0);
+        }
+        let mut open = None;
+        ui.add_space(style::SPACE_MD);
+        style::section(ui, tr("Static leases"));
+        ui.horizontal_wrapped(|ui| {
+            for (i, vlan) in VLANS.iter().enumerate().filter(|&(i, _)| available[i]) {
+                ui.selectable_value(&mut self.static_network, i, vlan.label);
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.static_search)
+                    .hint_text(tr("Search name, IP or MAC"))
+                    .desired_width(220.0),
             );
-        } else if cancel {
-            self.draft = None;
-            self.remote_move = None;
-            self.run(ui.ctx().clone(), tr("Refreshing leases…"), move || {
-                let refresh = remote.leases_refresh();
-                Ok(Reply::RemoteNotice {
-                    result: Ok(tr("Move cancelled.").into()),
-                    refresh: Some(refresh),
-                    status: None,
-                    fallback: None,
-                })
+            if ui.add_enabled(ready, egui::Button::new(tr("New lease…"))).clicked() {
+                open = Some(Draft::create(self.static_network));
+            }
+        });
+        let network = self.static_network;
+        let query = self.static_search.trim().to_lowercase();
+        let mut rows: Vec<_> = snapshot.managed[network]
+            .iter()
+            .filter(|l| {
+                query.is_empty()
+                    || l.name.to_lowercase().contains(&query)
+                    || l.ip.to_string().contains(&query)
+                    || l.mac.to_lowercase().contains(&query)
+            })
+            .collect();
+        rows.sort_by_key(|l| l.ip);
+        if rows.is_empty() {
+            style::empty_state(ui, tr("No static leases found."));
+        } else {
+            egui::ScrollArea::horizontal().id_salt("static-columns").show(ui, |ui| {
+                ui.set_min_width(640.0);
+                style::table(ui)
+                    .id_salt("static-leases")
+                    // Several hundred rows: scroll inside the table so the page stays usable.
+                    .max_scroll_height(360.0)
+                    .column(Column::exact(180.0))
+                    .column(Column::remainder().at_least(140.0).clip(true))
+                    .column(Column::initial(130.0))
+                    .column(Column::initial(160.0))
+                    .header(style::HEADER_HEIGHT, |mut row| {
+                        for label in [tr("Action"), tr("Hostname"), "IP", tr("MAC")] {
+                            row.col(|ui| {
+                                style::header_text(ui, label);
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(36.0, rows.len(), |mut row| {
+                            let lease = rows[row.index()];
+                            row.col(|ui| {
+                                if ui.add_enabled(ready, egui::Button::new(tr("Edit"))).clicked() {
+                                    open = Some(Draft::edit(network, lease));
+                                }
+                                if ui.add_enabled(ready, egui::Button::new(tr("Delete"))).clicked() {
+                                    open = Some(Draft::delete(network, lease));
+                                }
+                            });
+                            for value in [lease.label(), &lease.ip.to_string(), &lease.mac] {
+                                row.col(|ui| {
+                                    ui.label(value);
+                                });
+                            }
+                        })
+                    });
             });
+        }
+        if let Some(draft) = open {
+            self.open_draft(ui.ctx().clone(), draft);
         }
     }
     pub fn show(&mut self, ui: &mut Ui) {
         style::page_header(
             ui,
             tr("Live leases"),
-            tr("What the appliance holds right now: static reservations and dynamic leases. Move a dynamic lease to a reservation or export either list."),
+            tr("What the appliance holds right now: static reservations and dynamic leases. Create, edit or delete reservations, move dynamic leases to them, or export either list."),
         );
         let remote = self.session.as_ref().is_some_and(Backend::is_remote);
         card(ui, |ui| {
@@ -2462,7 +2417,8 @@ impl Appliance {
                 }
             });
         }
-        self.move_dialog(ui);
+        self.lease_dialog(ui);
+        self.static_leases(ui, &available);
         if self.dynamic.is_empty() {
             return;
         }
@@ -2622,31 +2578,8 @@ impl Appliance {
                         })
                     });
             });
-        if let (Some(draft), Some(session)) = (selected, self.session.clone()) {
-            if let Backend::Remote(remote) = session {
-                self.run(
-                    ui.ctx().clone(),
-                    tr("Checking current static reservations…"),
-                    move || {
-                        let refresh = match remote.leases_refresh() {
-                            Ok(resp) => resp,
-                            Err(e) => return Ok(Reply::RemoteFailed(e)),
-                        };
-                        let report = remote.move_review(&draft);
-                        Ok(Reply::RemoteMoveInspect {
-                            draft,
-                            snapshot: refresh.snapshot,
-                            report: Box::new(report),
-                        })
-                    },
-                );
-            } else {
-                self.run(
-                    ui.ctx().clone(),
-                    tr("Checking current static reservations…"),
-                    move || Ok(Reply::Inspect(draft, session.reservation_snapshot()?)),
-                );
-            }
+        if let Some(draft) = selected {
+            self.open_draft(ui.ctx().clone(), draft);
         }
     }
 }
