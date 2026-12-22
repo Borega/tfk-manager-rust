@@ -444,7 +444,14 @@ impl Session {
                     networks::name_by_leases(&mut list, &dynamic);
                 }
             }
-            // A name found earlier stays known while no lease shows it.
+            // What was found earlier stays known: interfaces without reservations and names that
+            // only a lease showed.
+            for old in &known {
+                let replaced = |i: &networks::Interface| i.iface == old.iface || (!old.name.is_empty() && i.name == old.name);
+                if !list.iter().any(replaced) {
+                    list.push(old.clone());
+                }
+            }
             for interface in list.iter_mut().filter(|i| i.name.is_empty()) {
                 if let Some(old) = known.iter().find(|k| k.iface == interface.iface) {
                     interface.name.clone_from(&old.name);
