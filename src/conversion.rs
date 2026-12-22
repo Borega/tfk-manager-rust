@@ -26,8 +26,20 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone, Default, PartialEq)]
+pub enum Kind {
+    /// Turn a dynamic lease into a reservation; its MAC address is fixed.
+    #[default]
+    Move,
+    Create,
+    /// Change or delete this reservation.
+    Edit(Lease),
+    Delete(Lease),
+}
+
 #[derive(Clone)]
 pub struct Draft {
+    pub kind: Kind,
     pub network: usize,
     pub name: String,
     pub ip: String,
@@ -54,6 +66,7 @@ fn valid_mac(mac: &str) -> bool {
 impl Draft {
     pub fn from_dynamic(row: &Dynamic) -> Option<Self> {
         Some(Self {
+            kind: Kind::Move,
             network: VLANS.iter().position(|v| v.label == row.iface)?,
             name: row.name.clone(),
             ip: row.ip.clone(),
@@ -62,13 +75,47 @@ impl Draft {
             update_mac: true,
         })
     }
+    pub fn create(network: usize) -> Self {
+        Self {
+            kind: Kind::Create,
+            network,
+            name: String::new(),
+            ip: String::new(),
+            mac: String::new(),
+            update_ip: true,
+            update_mac: true,
+        }
+    }
+    pub fn edit(network: usize, lease: &Lease) -> Self {
+        Self {
+            kind: Kind::Edit(lease.clone()),
+            name: lease.name.clone(),
+            ip: lease.ip.to_string(),
+            mac: lease.mac.clone(),
+            ..Self::create(network)
+        }
+    }
+    pub fn delete(network: usize, lease: &Lease) -> Self {
+        Self {
+            kind: Kind::Delete(lease.clone()),
+            ..Self::edit(network, lease)
+        }
+    }
+    /// The reservation being edited or deleted.
+    pub fn original(&self) -> Option<&Lease> {
+        match &self.kind {
+            Kind::Edit(old) | Kind::Delete(old) => Some(old),
+            Kind::Move | Kind::Create => None,
+        }
+    }
     pub fn lease(&self) -> Result<Lease, String> {
         let name = self.name.trim();
         if name.is_empty() {
             return Err(tr("Enter a hostname.").into());
         }
-        if !valid_mac(&self.mac) {
-            return Err(tr("Invalid dynamic MAC address.").into());
+        let mac = self.mac.trim();
+        if !valid_mac(mac) {
+            return Err(tr("Enter a valid MAC address.").into());
         }
         Ok(Lease {
             name: name.into(),
@@ -77,7 +124,7 @@ impl Draft {
                 .trim()
                 .parse()
                 .map_err(|_| tr("Enter a valid IPv4 address."))?,
-            mac: self.mac.clone(),
+            mac: mac.into(),
         })
     }
 }
@@ -99,9 +146,14 @@ impl<'a> Review<'a> {
 pub fn review<'a>(draft: &Draft, snapshot: &'a Snapshot) -> Review<'a> {
     let mut r = Review::default();
     let ip = draft.ip.trim().parse::<Ipv4Addr>().ok();
-    for row in snapshot.rows(draft.network) {
+    let others = || {
+        snapshot
+            .rows(draft.network)
+            .filter(|row| draft.original() != Some(*row))
+    };
+    for row in others() {
         let addr = Some(row.ip) == ip;
-        let mac = same_mac(&row.mac, &draft.mac);
+        let mac = same_mac(&row.mac, draft.mac.trim());
         let name = !row.name.is_empty() && row.name.eq_ignore_ascii_case(draft.name.trim());
         if addr && mac {
             r.exists.get_or_insert(row);
@@ -119,17 +171,14 @@ pub fn review<'a>(draft: &Draft, snapshot: &'a Snapshot) -> Review<'a> {
     if r.ip.is_some()
         && let Some(ip) = ip
     {
-        let used: HashSet<_> = snapshot.rows(draft.network).map(|row| row.ip).collect();
+        let used: HashSet<_> = others().map(|row| row.ip).collect();
         let [a, b, c, _] = ip.octets();
         r.free_ip = (2..=254)
             .map(|d| Ipv4Addr::new(a, b, c, d))
             .find(|ip| !used.contains(ip));
     }
     if r.name.is_some() {
-        let used: HashSet<_> = snapshot
-            .rows(draft.network)
-            .map(|row| row.name.to_lowercase())
-            .collect();
+        let used: HashSet<_> = others().map(|row| row.name.to_lowercase()).collect();
         r.free_name = (2..=999)
             .map(|i| format!("{}-{i}", draft.name.trim()))
             .find(|n| !used.contains(&n.to_lowercase()));
@@ -140,7 +189,20 @@ pub fn review<'a>(draft: &Draft, snapshot: &'a Snapshot) -> Review<'a> {
 #[derive(Clone)]
 pub enum Action {
     Add,
+    /// Give an existing reservation the values of a dynamic lease.
     Update(Lease),
+    Edit,
+    Delete,
+}
+impl Action {
+    /// Name in the IServ remote API.
+    pub fn remote(&self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Update(_) | Self::Edit => "update",
+            Self::Delete => "delete",
+        }
+    }
 }
 pub struct Change {
     /// Index into `VLANS`; the session replaces `if` with this router's interface.
@@ -163,7 +225,32 @@ impl Change {
     }
 }
 
+/// The managed network a reservation belongs to, `first` preferred.
+pub fn owner(snapshot: &Snapshot, lease: &Lease, first: usize) -> Option<usize> {
+    std::iter::once(first)
+        .chain(0..VLANS.len())
+        .find(|&i| snapshot.managed[i].contains(lease))
+}
+
 pub fn prepare(draft: &Draft, action: &Action, snapshot: &Snapshot) -> Result<Change, String> {
+    if let Some(old) = draft.original()
+        && !(snapshot.managed[draft.network].contains(old) && valid_mac(&old.mac))
+    {
+        return Err(
+            tr("The selected static reservation has changed or belongs to another interface.").into(),
+        );
+    }
+    if let (Action::Delete, Some(old)) = (action, draft.original()) {
+        return Ok(Change {
+            network: draft.network,
+            path: "del_static_lease",
+            body: serde_json::json!({"if":VLANS[draft.network].iface,"ip":old.ip.to_string(),"mac":old.mac}),
+            description: format!(
+                "Deleted {} · {} · {} on {}",
+                old.label(), old.ip, old.mac, VLANS[draft.network].label
+            ),
+        });
+    }
     let mut lease = draft.lease()?;
     let review = review(draft, snapshot);
     let iface = VLANS[draft.network].iface;
@@ -206,6 +293,30 @@ pub fn prepare(draft: &Draft, action: &Action, snapshot: &Snapshot) -> Result<Ch
             }
             ("update_static_lease", "Updated", Some(&old.mac))
         }
+        Action::Edit | Action::Delete => {
+            let old = draft.original().ok_or_else(|| tr("No reservation selected.").to_owned())?;
+            // The router finds the entry by its old MAC address, so that has to be unique.
+            let same = |row: &&Lease| same_mac(&row.mac, &old.mac);
+            if snapshot.managed[draft.network].iter().filter(same).count() > 1 {
+                return Err(
+                    tr("This MAC address is reserved more than once in this network. Delete one of the entries first.")
+                        .into(),
+                );
+            }
+            // Only changed values may not clash: a conflict that is already there has to be
+            // solvable one value at a time.
+            let ip = lease.ip != old.ip;
+            let mac = !same_mac(&lease.mac, &old.mac);
+            let name = !lease.name.eq_ignore_ascii_case(old.name.trim());
+            if (ip && review.ip.is_some())
+                || (name && review.name.is_some())
+                || (mac && review.mac.is_some())
+                || ((ip || mac) && review.exists.is_some())
+            {
+                return Err(tr("Another static reservation owns a selected value.").into());
+            }
+            ("update_static_lease", "Updated", Some(&old.mac))
+        }
     };
     let mut body = serde_json::json!({"if":iface,"hostname":lease.name,"ip":lease.ip.to_string(),"mac":lease.mac});
     if let Some(old) = old {
@@ -227,6 +338,7 @@ mod tests {
     use super::*;
     fn draft(network: usize) -> Draft {
         Draft {
+            kind: Kind::Move,
             network,
             name: "Tablet".into(),
             ip: "10.7.1.7".into(),
@@ -239,6 +351,41 @@ mod tests {
         Snapshot {
             managed: Default::default(),
             other: Vec::new(),
+        }
+    }
+    /// The same cases run in the IServ package and the iOS app.
+    #[test]
+    fn shared_edit_cases() {
+        let row = |v: &serde_json::Value| Lease {
+            name: v[0].as_str().unwrap().into(),
+            ip: v[1].as_str().unwrap().parse().unwrap(),
+            mac: v[2].as_str().unwrap().into(),
+        };
+        let rows = |v: &serde_json::Value| v.as_array().unwrap().iter().map(row).collect::<Vec<_>>();
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../tests-data/lease_edit.json")).unwrap();
+        for case in cases {
+            let snapshot = Snapshot {
+                managed: std::array::from_fn(|i| rows(&case["managed"][i])),
+                other: rows(&case["other"]),
+            };
+            let network = case["network"].as_u64().unwrap() as usize;
+            let (action, mut draft) = match case["action"].as_str().unwrap() {
+                "edit" => (Action::Edit, Draft::edit(network, &row(&case["original"]))),
+                "delete" => (Action::Delete, Draft::delete(network, &row(&case["original"]))),
+                _ => (Action::Add, Draft::create(network)),
+            };
+            draft.name = case["draft"][0].as_str().unwrap().into();
+            draft.ip = case["draft"][1].as_str().unwrap().into();
+            draft.mac = case["draft"][2].as_str().unwrap().into();
+            let plan = prepare(&draft, &action, &snapshot);
+            assert_eq!(plan.is_ok(), !case["body"].is_null(), "{}", case["name"]);
+            if let Ok(change) = plan {
+                assert_eq!(change.path, case["path"], "{}", case["name"]);
+                let mut sent = change.payload("x");
+                sent.as_object_mut().unwrap().remove("if");
+                assert_eq!(sent, case["body"], "{}", case["name"]);
+            }
         }
     }
     #[test]

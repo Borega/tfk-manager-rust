@@ -1759,11 +1759,6 @@ impl Remote {
         self.op("batch/cancel", json!({}))
     }
 
-    pub fn move_review(&self, draft: &Draft) -> Result<MoveReview, RemoteError> {
-        let v = self.op("leases/move/review", self.addressed(move_payload(draft))?)?;
-        parse_move_review(&v).map_err(|_| RemoteError::UnexpectedResponse)
-    }
-
     pub fn move_apply(&self, draft: &Draft, action: &str) -> Result<String, RemoteError> {
         let mut body = self.addressed(move_payload(draft))?;
         body["action"] = json!(action);
@@ -1824,67 +1819,18 @@ fn address_network(mut body: Value, config: &Config) -> Result<Value, String> {
 }
 
 fn move_payload(draft: &Draft) -> Value {
-    json!({
+    let mut body = json!({
         "network": draft.network,
         "name": draft.name,
         "ip": draft.ip,
         "mac": draft.mac,
         "update_ip": draft.update_ip,
         "update_mac": draft.update_mac,
-    })
-}
-
-// --- move review ------------------------------------------------------------
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MovePlan {
-    pub ok: bool,
-    pub description: String,
-    pub error: String,
-}
-#[derive(Clone, Debug, PartialEq)]
-pub struct MoveReview {
-    pub ip: Option<Lease>,
-    pub name: Option<Lease>,
-    pub mac: Option<Lease>,
-    pub exists: Option<Lease>,
-    pub free_ip: Option<String>,
-    pub free_name: Option<String>,
-    pub target: Option<Lease>,
-    pub target_on_network: bool,
-    pub lease_valid: bool,
-    pub lease_error: String,
-    pub add: MovePlan,
-    pub update: MovePlan,
-}
-
-fn parse_plan(v: &Value) -> MovePlan {
-    MovePlan {
-        ok: v["ok"].as_bool().unwrap_or(false),
-        description: v["description"].as_str().unwrap_or("").to_owned(),
-        error: v["error"].as_str().unwrap_or("").to_owned(),
+    });
+    if let Some(old) = draft.original() {
+        body["original"] = json!({"name": old.name, "ip": old.ip.to_string(), "mac": old.mac});
     }
-}
-
-pub fn parse_move_review(v: &Value) -> Result<MoveReview, String> {
-    let report = v.get("report").unwrap_or(v);
-    if !report.is_object() {
-        return Err(tr("Unexpected IServ response. Check the IServ address.").into());
-    }
-    Ok(MoveReview {
-        ip: parse_lease_row(&report["ip"]),
-        name: parse_lease_row(&report["name"]),
-        mac: parse_lease_row(&report["mac"]),
-        exists: parse_lease_row(&report["exists"]),
-        free_ip: report["free_ip"].as_str().map(str::to_owned),
-        free_name: report["free_name"].as_str().map(str::to_owned),
-        target: parse_lease_row(&report["target"]),
-        target_on_network: report["target_on_network"].as_bool().unwrap_or(false),
-        lease_valid: report["lease_valid"].as_bool().unwrap_or(true),
-        lease_error: report["lease_error"].as_str().unwrap_or("").to_owned(),
-        add: parse_plan(&report["add"]),
-        update: parse_plan(&report["update"]),
-    })
+    body
 }
 
 // --- batch chunks loop ------------------------------------------------------
@@ -2787,7 +2733,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_history_and_move_review_tolerantly() {
+    fn parses_history_tolerantly() {
         let entries = parse_history(&json!({
             "ok": true,
             "entries": [
@@ -2799,22 +2745,6 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].user, "muster");
         assert_eq!(entries[1].user, "");
-        let review = parse_move_review(&json!({
-            "ok": true,
-            "report": {
-                "ip": {"name": "old", "ip": "10.0.0.2", "mac": "02:00:00:00:00:02"},
-                "name": null, "mac": null, "exists": null,
-                "free_ip": "10.0.0.3", "free_name": null,
-                "target": {"name": "old", "ip": "10.0.0.2", "mac": "02:00:00:00:00:02"},
-                "target_on_network": true, "lease_valid": true, "lease_error": "",
-                "add": {"ok": false, "description": "", "error": "conflict"},
-                "update": {"ok": true, "description": "Aktualisieren old", "error": ""},
-                "unknown": 5
-            }
-        })).unwrap();
-        assert_eq!(review.target.unwrap().name, "old");
-        assert_eq!(review.free_ip.as_deref(), Some("10.0.0.3"));
-        assert!(review.update.ok && !review.add.ok);
     }
 
     #[test]
@@ -2823,6 +2753,7 @@ mod tests {
         config.vlans.swap(0, 1);
         config.vlans[0].iface = "opt7".into();
         let draft = Draft {
+            kind: crate::conversion::Kind::Move,
             network: 0,
             name: "pc".into(),
             ip: "10.0.0.5".into(),
@@ -2832,6 +2763,10 @@ mod tests {
         };
         let body = address_network(move_payload(&draft), &config).unwrap();
         assert_eq!((&body["network"], &body["iface"]), (&json!(1), &json!("lan")));
+        assert!(body.get("original").is_none());
+        let old = draft.lease().unwrap();
+        let body = move_payload(&Draft::edit(0, &old));
+        assert_eq!(body["original"], json!({"name": "pc", "ip": "10.0.0.5", "mac": "AA:BB:CC:DD:EE:01"}));
         let input = crate::workspace::RemoteInput { source: "iserv".into(), text: None, text_b64: None, label: None };
         let body = address_network(input.body(1), &config).unwrap();
         assert_eq!((&body["network"], &body["iface"]), (&json!(0), &json!("opt7")));
