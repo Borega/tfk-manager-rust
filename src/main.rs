@@ -10,6 +10,7 @@ mod demo;
 mod firewall;
 mod i18n;
 mod inventory;
+mod networks;
 mod opnsense;
 mod pin;
 mod pool;

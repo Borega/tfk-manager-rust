@@ -56,6 +56,7 @@ impl Operation {
             Self::Add(_) => ("add_static_lease", body),
         };
         Change {
+            network,
             path,
             body,
             description: self.description(),

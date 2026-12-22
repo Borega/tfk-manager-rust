@@ -1,4 +1,5 @@
 use crate::inventory::Lease;
+use crate::networks::{self, Networks};
 use regex::Regex;
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use scraper::{Html, Selector};
@@ -20,7 +21,8 @@ pub struct Vlan {
     pub iface: &'static str,
     pub aliases: &'static [&'static str],
 }
-/// Managed VLANs; `aliases[1]` is the interface code used in exported CSV files.
+/// Managed networks. `iface` is only the usual interface; `networks` finds the real one by name.
+/// `aliases[1]` is the interface code used in exported CSV files.
 pub const VLANS: [Vlan; 3] = [
     Vlan { label: "Grünes Netz", iface: "lan", aliases: &["lan", "Gruen"] },
     Vlan { label: "BYOD", iface: "opt4", aliases: &["opt4", "WLANBYOD"] },
@@ -86,6 +88,7 @@ pub struct Session {
     live: Arc<Mutex<Live>>,
     credentials: Arc<Mutex<Credentials>>,
     expired: Arc<AtomicBool>,
+    networks: Arc<Mutex<Networks>>,
 }
 const EXPIRED: &str = "Session expired. Sign in again.";
 /// Without redirects followed, an expired GUI session answers with a login redirect or page.
@@ -309,6 +312,7 @@ impl Session {
                 cookies: cookies.into(),
             })),
             expired: Arc::default(),
+            networks: Arc::default(),
         })
     }
     /// A session that never signed in, for demo mode. Use an unresolvable host (`.example`).
@@ -329,6 +333,7 @@ impl Session {
                 cookies: String::new(),
             })),
             expired: Arc::default(),
+            networks: Arc::default(),
         }
     }
     fn generation(&self) -> u64 {
@@ -387,7 +392,10 @@ impl Session {
     pub fn reservation_snapshot(&self) -> Result<crate::conversion::Snapshot, String> {
         let session_read = self
             .get("/api/tfk/dhcp/static_leases")
-            .and_then(|v| Self::decode_snapshot(&v));
+            .and_then(|v| {
+                self.learn_networks(&v);
+                Self::decode_snapshot(&v, &self.networks())
+            });
         let error = match session_read {
             Ok(s) => return Ok(s),
             Err(e) => e,
@@ -404,7 +412,10 @@ impl Session {
                     .send()
                     .and_then(|r| r.error_for_status())
                     .and_then(|r| r.json::<Value>())
-                    && let Ok(snapshot) = Self::decode_snapshot(&data)
+                    && let Ok(snapshot) = {
+                        self.learn_networks(&data);
+                        Self::decode_snapshot(&data, &self.networks())
+                    }
                 {
                     return Ok(snapshot);
                 }
@@ -412,13 +423,58 @@ impl Session {
         }
         Err(error)
     }
-    fn decode_snapshot(data: &Value) -> Result<crate::conversion::Snapshot, String> {
-        let managed = parse_static(data)?;
+    pub fn networks(&self) -> Networks {
+        self.networks.lock().unwrap().clone()
+    }
+    fn origin(&self) -> String {
+        self.base.origin().ascii_serialization()
+    }
+    /// Match the networks to this router's interfaces. The lease API usually names them; only if
+    /// some stay without a name are the interface list and the dynamic leases read as well.
+    fn learn_networks(&self, static_leases: &Value) {
+        let known = self.networks().interfaces;
+        let from_api = networks::from_static(static_leases);
+        let mut list = from_api;
+        if list.is_empty() || list.iter().any(|i| i.name.is_empty()) {
+            let unread = known.is_empty() || known.iter().any(|i| i.name.is_empty());
+            if unread {
+                let rows = self.get("/api/interfaces/overview/interfacesInfo").unwrap_or_default();
+                list = networks::merge(networks::from_list(&rows), list);
+                if let Ok(dynamic) = self.get("/api/tfk/dhcp/dynamic_leases") {
+                    networks::name_by_leases(&mut list, &dynamic);
+                }
+            }
+            // A name found earlier stays known while no lease shows it.
+            for interface in list.iter_mut().filter(|i| i.name.is_empty()) {
+                if let Some(old) = known.iter().find(|k| k.iface == interface.iface) {
+                    interface.name.clone_from(&old.name);
+                }
+            }
+        }
+        let found = match networks::load_choice(&self.origin()) {
+            Some(choice) => Networks::chosen(choice, list),
+            None => Networks::detect(list),
+        };
+        *self.networks.lock().unwrap() = found;
+    }
+    /// Store a manual assignment (`None`: automatic) and use it at once.
+    pub fn choose_networks(&self, choice: Option<[Option<String>; VLANS.len()]>) -> Result<(), String> {
+        networks::save_choice(&self.origin(), choice.as_ref())?;
+        let mut current = self.networks.lock().unwrap();
+        let interfaces = std::mem::take(&mut current.interfaces);
+        *current = match choice {
+            Some(choice) => Networks::chosen(choice, interfaces),
+            None => Networks::detect(interfaces),
+        };
+        Ok(())
+    }
+    fn decode_snapshot(data: &Value, networks: &Networks) -> Result<crate::conversion::Snapshot, String> {
+        let managed = parse_static(data, networks)?;
         let mut other = Vec::new();
         let mut seen = HashSet::new();
         let root = data.get("rows").unwrap_or(data);
         for (key, bucket) in root.as_object().ok_or("Missing interface buckets.")? {
-            if !VLANS.iter().any(|v| v.aliases.contains(&key.as_str())) {
+            if networks.position(key).is_none() {
                 collect_static(
                     bucket.get("leases").unwrap_or(bucket),
                     &mut other,
@@ -433,6 +489,8 @@ impl Session {
         &self,
         change: &crate::conversion::Change,
     ) -> Result<(), WriteFailure> {
+        let networks = self.networks();
+        let iface = networks.writable(change.network).map_err(WriteFailure::Rejected)?;
         let path = format!("/api/tfk/dhcp/{}", change.path);
         if self.expired.load(Ordering::Acquire) {
             self.relogin(self.generation())
@@ -440,7 +498,7 @@ impl Session {
         }
         let response = self
             .request(reqwest::Method::POST, &path)
-            .json(&change.payload())
+            .json(&change.payload(iface))
             .send()
             .map_err(|_| {
                 WriteFailure::Uncertain(
@@ -583,7 +641,7 @@ impl Session {
         response.error_for_status().map_err(error)
     }
     pub fn dynamic_leases(&self) -> Result<Vec<Dynamic>, String> {
-        parse_dynamic(&self.get("/api/tfk/dhcp/dynamic_leases")?)
+        parse_dynamic(&self.get("/api/tfk/dhcp/dynamic_leases")?, &self.networks())
     }
 }
 
@@ -644,13 +702,14 @@ fn collect_static(
     }
     Ok(())
 }
-fn parse_static(payload: &Value) -> Result<[Vec<Lease>; VLANS.len()], String> {
+fn parse_static(payload: &Value, networks: &Networks) -> Result<[Vec<Lease>; VLANS.len()], String> {
     let root = payload.get("rows").unwrap_or(payload);
     let mut result: [Vec<Lease>; VLANS.len()] = Default::default();
     for (i, vlan) in VLANS.iter().enumerate() {
         let mut found = false;
         let mut seen = HashSet::new();
-        for bucket in vlan.aliases.iter().filter_map(|k| root.get(k)) {
+        let buckets = root.as_object().into_iter().flatten();
+        for (_, bucket) in buckets.filter(|(key, _)| networks.position(key) == Some(i)) {
             let leases = bucket.get("leases").unwrap_or(bucket);
             if !(leases.is_array() || leases.is_object()) {
                 return Err(format!("Invalid {} snapshot", vlan.label));
@@ -658,8 +717,9 @@ fn parse_static(payload: &Value) -> Result<[Vec<Lease>; VLANS.len()], String> {
             collect_static(leases, &mut result[i], &mut seen, true)?;
             found = true;
         }
-        // Older appliances do not return Peripherie; only lan and opt4 are required.
-        if !found && i < 2 {
+        // A recognised network without a bucket means a broken reply, except for Peripherie,
+        // which older appliances leave out.
+        if !found && i < 2 && networks.confirmed && networks.ifaces[i].is_some() {
             return Err(format!("Missing {} in static lease response", vlan.label));
         }
     }
@@ -686,7 +746,7 @@ pub(crate) fn parse_dhcp_range(html: &str) -> Option<(String, String)> {
     };
     Some((value("range_from")?, value("range_to")?))
 }
-pub(crate) fn parse_dynamic(payload: &Value) -> Result<Vec<Dynamic>, String> {
+pub(crate) fn parse_dynamic(payload: &Value, networks: &Networks) -> Result<Vec<Dynamic>, String> {
     let rows = payload
         .get("rows")
         .and_then(Value::as_array)
@@ -714,11 +774,7 @@ pub(crate) fn parse_dynamic(payload: &Value) -> Result<Vec<Dynamic>, String> {
             _ => false,
         };
         result.push(Dynamic {
-            iface: VLANS
-                .iter()
-                .find(|v| v.aliases.contains(&iface))
-                .map_or(iface, |v| v.label)
-                .into(),
+            iface: networks.position(iface).map_or(iface, |i| VLANS[i].label).into(),
             ip: ip.into(),
             mac,
             name: field(row, &["hostname"]).into(),
@@ -764,7 +820,11 @@ impl Session {
             .map_err(|_| "Unexpected appliance response. Check account permissions.".into())
     }
     /// Read an interface's ISC DHCP pool from the legacy GUI page (best effort).
-    pub fn dhcp_range(&self, iface: &str) -> Result<(String, String), String> {
+    pub fn dhcp_range(&self, network: usize) -> Result<(String, String), String> {
+        let networks = self.networks();
+        let iface = networks.ifaces[network].as_deref().ok_or_else(|| {
+            trf("{} was not found on the TFK Router.", &[&VLANS[network].label])
+        })?;
         let html = self
             .request(reqwest::Method::GET, &format!("/services_dhcp.php?if={iface}"))
             .send()
@@ -837,6 +897,28 @@ mod tests {
         net::TcpListener,
     };
 
+    /// The usual interfaces, recognised.
+    fn usual() -> Networks {
+        Networks { confirmed: true, ..Networks::default() }
+    }
+
+    #[test]
+    fn other_interfaces_are_read_and_written_by_name() {
+        let data = serde_json::json!({
+            "opt2": {"name": "Gruen", "leases": {"0": {"hostname": "pc", "ip": "10.0.0.1", "mac": "00:11:22:33:44:55"}}},
+            "opt4": {"name": "Verwaltung", "leases": {"0": {"hostname": "x", "ip": "10.5.0.1", "mac": "00:11:22:33:44:56"}}},
+            "opt7": {"name": "WLANBYOD", "leases": {}}
+        });
+        let networks = Networks::detect(networks::from_static(&data));
+        let snapshot = Session::decode_snapshot(&data, &networks).unwrap();
+        assert_eq!(snapshot.managed[0].len(), 1);
+        assert!(snapshot.managed[1].is_empty() && snapshot.managed[2].is_empty());
+        assert_eq!(snapshot.other.len(), 1, "opt4 is another network here");
+        assert_eq!(networks.writable(1), Ok("opt7"));
+        assert!(networks.writable(2).is_err());
+        let dynamic = serde_json::json!({"rows": [{"iface": "WLANBYOD", "ip": "10.7.0.1", "mac": "00:11:22:33:44:57"}]});
+        assert_eq!(parse_dynamic(&dynamic, &networks).unwrap()[0].iface, "BYOD");
+    }
     #[test]
     fn authenticated_session_reads_each_vlan_and_dynamic_leases() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1099,16 +1181,16 @@ Content-Length: {}
         let row =
             serde_json::json!({"hostname":"Mobile","ip":"10.0.0.2","mac":"02:00:00:00:00:01"});
         let data = serde_json::json!({"rows":{"lan":[],"opt4":[row],"opt10":[row]}});
-        let [green, byod, peripherie] = parse_static(&data).unwrap();
+        let [green, byod, peripherie] = parse_static(&data, &usual()).unwrap();
         assert!(green.is_empty());
         assert_eq!(byod.len(), 1);
         assert_eq!(peripherie.len(), 1);
-        let older = parse_static(&serde_json::json!({"lan":[],"opt4":[],"Peripherie":[row]})).unwrap();
+        let older = parse_static(&serde_json::json!({"lan":[],"opt4":[],"Peripherie":[row]}), &usual()).unwrap();
         assert_eq!(older[2].len(), 1);
-        let older = parse_static(&serde_json::json!({"lan":[],"opt4":[row]})).unwrap();
+        let older = parse_static(&serde_json::json!({"lan":[],"opt4":[row]}), &usual()).unwrap();
         assert!(older[2].is_empty());
-        assert!(parse_static(&serde_json::json!({"lan":[]})).is_err());
-        assert!(parse_static(&serde_json::json!({"opt4":[],"opt10":[]})).is_err());
+        assert!(parse_static(&serde_json::json!({"lan":[]}), &usual()).is_err());
+        assert!(parse_static(&serde_json::json!({"opt4":[],"opt10":[]}), &usual()).is_err());
     }
     #[test]
     fn nameless_reservations_are_kept_and_broken_other_rows_skipped() {
@@ -1117,13 +1199,13 @@ Content-Length: {}
             "opt4":[],
             "opt2":[{"ip":"10.9.0.1","mac":"02:00:00:00:00:09"},{"ip":"bad","mac":"02:00:00:00:00:0A"},{"ip":"10.9.0.2"}]
         });
-        let snapshot = Session::decode_snapshot(&data).unwrap();
+        let snapshot = Session::decode_snapshot(&data, &usual()).unwrap();
         assert_eq!(snapshot.managed[0][0].name, "");
         assert_eq!(snapshot.managed[0][0].label(), "(no hostname)");
         assert_eq!(snapshot.other.len(), 1);
         assert_eq!(snapshot.other[0].ip.to_string(), "10.9.0.1");
         let broken = serde_json::json!({"lan":[{"ip":"bad","mac":"02:00:00:00:00:03"}],"opt4":[]});
-        assert!(Session::decode_snapshot(&broken).is_err());
+        assert!(Session::decode_snapshot(&broken, &usual()).is_err());
     }
     #[test]
     fn csrf_fallback_prefers_csrf_named_inputs() {

@@ -143,13 +143,16 @@ pub enum Action {
     Update(Lease),
 }
 pub struct Change {
+    /// Index into `VLANS`; the session replaces `if` with this router's interface.
+    pub network: usize,
     pub path: &'static str,
     pub body: serde_json::Value,
     pub description: String,
 }
 impl Change {
-    pub fn payload(&self) -> serde_json::Value {
+    pub fn payload(&self, iface: &str) -> serde_json::Value {
         let mut payload = self.body.clone();
+        payload["if"] = iface.into();
         // Firmware looks up stored MAC addresses using lowercase colon-separated text.
         for key in ["mac", "oldmac"] {
             if let Some(value) = payload[key].as_str() {
@@ -209,6 +212,7 @@ pub fn prepare(draft: &Draft, action: &Action, snapshot: &Snapshot) -> Result<Ch
         body["oldmac"] = old.clone().into();
     }
     Ok(Change {
+        network: draft.network,
         path,
         body,
         description: format!(

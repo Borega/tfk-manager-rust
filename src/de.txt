@@ -593,3 +593,15 @@ Optional name shown in IServ under Devices; leave empty to use Gerät.	Optionale
 Installer is not signed by a trusted Developer ID Installer certificate.	Der Installer ist nicht mit einem vertrauenswürdigen Developer-ID-Installer-Zertifikat signiert.
 Installer is not notarized.	Der Installer ist nicht notarisiert.
 Platform installer signature verification is not supported on this system.	Die Signaturprüfung des Installers wird auf diesem System nicht unterstützt.
+The networks were not recognised on the TFK Router. Confirm the assignment under Live leases first.	Die Netze wurden auf dem TFK Router nicht erkannt. Bitte zuerst unter „Aktuelle Leases“ die Zuordnung bestätigen.
+The networks were not recognised on the TFK Router. Changes are blocked until the assignment is confirmed.	Die Netze konnten auf dem TFK Router nicht automatisch erkannt werden. Änderungen sind gesperrt, bis die Zuordnung bestätigt ist.
+{} was not found on the TFK Router.	{} wurde auf dem TFK Router nicht gefunden.
+Several interfaces match: {}. Please choose the right one.	Mehrere Schnittstellen passen zu: {}. Bitte die richtige auswählen.
+Not found on the TFK Router: {}	Auf dem TFK Router nicht gefunden: {}
+Assign networks…	Netze zuordnen…
+Assign networks	Netze zuordnen
+Which interface of the TFK Router carries which network?	Welche Schnittstelle des TFK Routers gehört zu welchem Netz?
+Not present	Nicht vorhanden
+Each interface can only carry one network.	Jede Schnittstelle kann nur einem Netz zugeordnet werden.
+Confirm assignment	Zuordnung bestätigen
+Detect automatically	Automatisch erkennen
