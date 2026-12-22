@@ -582,8 +582,9 @@ fn open_system_browser(url: &str) -> std::io::Result<()> {
 
 #[cfg(target_os = "windows")]
 fn open_system_browser(url: &str) -> std::io::Result<()> {
-    std::process::Command::new("cmd")
-        .args(["/C", "start", ""])
+    // Not `cmd /C start`: cmd treats the `&` between query parameters as a command separator.
+    std::process::Command::new("rundll32")
+        .arg("url.dll,FileProtocolHandler")
         .arg(url)
         .spawn()
         .map(|_| ())
@@ -1050,6 +1051,8 @@ pub struct VlanConfig {
     pub label: String,
     pub iface: String,
     pub aliases: Vec<String>,
+    /// False when this school's router has no such network.
+    pub available: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -1066,8 +1069,8 @@ pub struct SessionInfo {
     pub opnsense: OpnsenseStatus,
 }
 
-pub fn parse_session(v: &Value) -> Result<SessionInfo, RemoteError> {
-    let vlans = v["config"]["vlans"]
+pub fn parse_config(config: &Value) -> Result<Config, RemoteError> {
+    let vlans = config["vlans"]
         .as_array()
         .ok_or(RemoteError::UnexpectedResponse)?;
     let mut parsed = Vec::with_capacity(vlans.len());
@@ -1078,16 +1081,20 @@ pub fn parse_session(v: &Value) -> Result<SessionInfo, RemoteError> {
             .as_array()
             .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
             .unwrap_or_default();
-        parsed.push(VlanConfig { label: label.to_owned(), iface: iface.to_owned(), aliases });
+        parsed.push(VlanConfig { label: label.to_owned(), iface: iface.to_owned(), aliases, available: row["available"] != false });
     }
+    Ok(Config {
+        opnsense_url: config["opnsense_url"].as_str().unwrap_or("").to_owned(),
+        vlans: parsed,
+    })
+}
+
+pub fn parse_session(v: &Value) -> Result<SessionInfo, RemoteError> {
     Ok(SessionInfo {
         version: v["version"].as_str().unwrap_or("").to_owned(),
         iserv_user: v["iserv_user"].as_str().unwrap_or("").to_owned(),
         remote_enabled: v["remote_enabled"].as_bool().unwrap_or(true),
-        config: Config {
-            opnsense_url: v["config"]["opnsense_url"].as_str().unwrap_or("").to_owned(),
-            vlans: parsed,
-        },
+        config: parse_config(&v["config"])?,
         opnsense: OpnsenseStatus::parse(&v["opnsense"]),
     })
 }
@@ -1654,6 +1661,12 @@ impl Remote {
 
     pub fn leases_refresh(&self) -> Result<LeasesResponse, RemoteError> {
         let v = self.op("leases/refresh", json!({}))?;
+        // The server may have recognised the networks only during this refresh.
+        if v["config"].is_object()
+            && let Some(session) = lock(&self.inner.shared).session.as_mut()
+        {
+            session.config = parse_config(&v["config"])?;
+        }
         let config = self.config().ok_or(RemoteError::UnexpectedResponse)?;
         let snapshot = parse_snapshot_remote(&v["snapshot"], &config)
             .map_err(RemoteError::UnsupportedVlan)?;
@@ -1704,12 +1717,29 @@ impl Remote {
         Ok(v["csv"].as_str().unwrap_or("").to_owned())
     }
 
+    /// Which networks this school's router has, in the order of `VLANS`.
+    pub fn available(&self) -> [bool; VLANS.len()] {
+        let mut out = [true; VLANS.len()];
+        if let Some(config) = self.config()
+            && let Ok(map) = vlan_map(&config)
+        {
+            for (server_index, &desktop_index) in map.iter().enumerate() {
+                out[desktop_index] = config.vlans[server_index].available;
+            }
+        }
+        out
+    }
+    fn addressed(&self, body: Value) -> Result<Value, RemoteError> {
+        let config = self.config().ok_or(RemoteError::UnexpectedResponse)?;
+        address_network(body, &config).map_err(RemoteError::UnsupportedVlan)
+    }
+
     pub fn inventory_compare(&self, body: &Value) -> Result<Value, RemoteError> {
-        self.op("inventory/compare", body.clone())
+        self.op("inventory/compare", self.addressed(body.clone())?)
     }
 
     pub fn batch_prepare(&self, body: &Value) -> Result<Value, RemoteError> {
-        self.op("batch/prepare", body.clone())
+        self.op("batch/prepare", self.addressed(body.clone())?)
     }
 
     pub fn batch_apply(&self, selected: &[i64], dry_run: bool) -> Result<Value, RemoteError> {
@@ -1730,12 +1760,12 @@ impl Remote {
     }
 
     pub fn move_review(&self, draft: &Draft) -> Result<MoveReview, RemoteError> {
-        let v = self.op("leases/move/review", move_payload(draft))?;
+        let v = self.op("leases/move/review", self.addressed(move_payload(draft))?)?;
         parse_move_review(&v).map_err(|_| RemoteError::UnexpectedResponse)
     }
 
     pub fn move_apply(&self, draft: &Draft, action: &str) -> Result<String, RemoteError> {
-        let mut body = move_payload(draft);
+        let mut body = self.addressed(move_payload(draft))?;
         body["action"] = json!(action);
         let v = self.op("leases/move/apply", body)?;
         Ok(v["description"].as_str().unwrap_or("").to_owned())
@@ -1778,6 +1808,19 @@ impl Remote {
     fn force_tokens_for_test(&self, tokens: Tokens) {
         *lock(&self.inner.tokens) = Some(tokens);
     }
+}
+
+/// Replace the app's network number with the server's, and add the interface so that a server
+/// with a different assignment refuses the request instead of changing another network.
+fn address_network(mut body: Value, config: &Config) -> Result<Value, String> {
+    let desktop_index = body["network"].as_u64().unwrap_or(u64::MAX) as usize;
+    let server_index = vlan_map(config)?
+        .iter()
+        .position(|&i| i == desktop_index)
+        .ok_or_else(|| tr("Unexpected IServ response. Check the IServ address.").to_owned())?;
+    body["network"] = server_index.into();
+    body["iface"] = config.vlans[server_index].iface.clone().into();
+    Ok(body)
 }
 
 fn move_payload(draft: &Draft) -> Value {
@@ -2154,9 +2197,9 @@ mod tests {
         Config {
             opnsense_url: "https://10.6.168.2:81".into(),
             vlans: vec![
-                VlanConfig { label: "Grünes Netz".into(), iface: "lan".into(), aliases: vec!["lan".into(), "Gruen".into()] },
-                VlanConfig { label: "BYOD".into(), iface: "opt4".into(), aliases: vec!["opt4".into(), "WLANBYOD".into()] },
-                VlanConfig { label: "Peripherie".into(), iface: "opt10".into(), aliases: vec!["opt10".into(), "Peripherie".into()] },
+                VlanConfig { label: "Grünes Netz".into(), iface: "lan".into(), aliases: vec!["lan".into(), "Gruen".into()], available: true },
+                VlanConfig { label: "BYOD".into(), iface: "opt4".into(), aliases: vec!["opt4".into(), "WLANBYOD".into()], available: true },
+                VlanConfig { label: "Peripherie".into(), iface: "opt10".into(), aliases: vec!["opt10".into(), "Peripherie".into()], available: true },
             ],
         }
     }
@@ -2609,7 +2652,7 @@ mod tests {
         bad.vlans[0].aliases.clear();
         assert!(vlan_map(&bad).is_err());
         let mut wrong_order = session.config.clone();
-        wrong_order.vlans = vec![VlanConfig { label: "Grünes Netz".into(), iface: "lan".into(), aliases: vec![] }];
+        wrong_order.vlans = vec![VlanConfig { label: "Grünes Netz".into(), iface: "lan".into(), aliases: vec![], available: true }];
         assert!(vlan_map(&wrong_order).is_err());
     }
 
@@ -2772,5 +2815,36 @@ mod tests {
         assert_eq!(review.target.unwrap().name, "old");
         assert_eq!(review.free_ip.as_deref(), Some("10.0.0.3"));
         assert!(review.update.ok && !review.add.ok);
+    }
+
+    #[test]
+    fn requests_use_the_servers_network_order() {
+        let mut config = config_fixture();
+        config.vlans.swap(0, 1);
+        config.vlans[0].iface = "opt7".into();
+        let draft = Draft {
+            network: 0,
+            name: "pc".into(),
+            ip: "10.0.0.5".into(),
+            mac: "AA:BB:CC:DD:EE:01".into(),
+            update_ip: true,
+            update_mac: true,
+        };
+        let body = address_network(move_payload(&draft), &config).unwrap();
+        assert_eq!((&body["network"], &body["iface"]), (&json!(1), &json!("lan")));
+        let input = crate::workspace::RemoteInput { source: "iserv".into(), text: None, text_b64: None, label: None };
+        let body = address_network(input.body(1), &config).unwrap();
+        assert_eq!((&body["network"], &body["iface"]), (&json!(0), &json!("opt7")));
+        assert!(address_network(input.body(9), &config).is_err());
+    }
+    #[test]
+    fn missing_networks_are_reported_by_the_server() {
+        let config = parse_config(&json!({"opnsense_url": "", "vlans": [
+            {"label": "Grünes Netz", "iface": "opt2", "aliases": ["opt2", "Gruen"], "available": true},
+            {"label": "BYOD", "iface": "", "aliases": ["WLANBYOD"], "available": false},
+            {"label": "Peripherie", "iface": "opt3", "aliases": ["opt3"]}
+        ]})).unwrap();
+        assert_eq!(vlan_map(&config).unwrap(), vec![0, 1, 2]);
+        assert_eq!(config.vlans.iter().map(|v| v.available).collect::<Vec<_>>(), [true, false, true]);
     }
 }

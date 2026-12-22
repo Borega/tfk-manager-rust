@@ -107,6 +107,8 @@ pub struct Pools {
     logged: [Option<Usage>; VLANS.len()],
     edit: [(String, String); VLANS.len()],
     pub message: String,
+    /// Networks this router does not have: no form row, no range needed.
+    pub missing: [bool; VLANS.len()],
     /// Demo mode keeps everything in memory.
     pub demo: bool,
     /// Remote mode uses the IServ server's shared pools/ranges/usage.
@@ -245,14 +247,15 @@ impl Pools {
     pub fn missing_required(&self) -> bool {
         self.pools[..REQUIRED]
             .iter()
-            .any(|p| parse_range(&p.start, &p.end).is_none())
+            .zip(self.missing)
+            .any(|(p, missing)| !missing && parse_range(&p.start, &p.end).is_none())
     }
     pub fn set_edit(&mut self, i: usize, start: String, end: String) {
         self.edit[i] = (start, end);
     }
     pub fn ranges_form(&mut self, ui: &mut Ui) {
         style::form_grid("pool-ranges").show(ui, |ui| {
-            for (i, vlan) in VLANS.iter().enumerate() {
+            for (i, vlan) in VLANS.iter().enumerate().filter(|&(i, _)| !self.missing[i]) {
                 ui.label(if i < REQUIRED {
                     format!("{} *", vlan.label)
                 } else {
@@ -402,7 +405,8 @@ impl Pools {
     pub fn missing_required_ranges(&self) -> bool {
         self.edit[..REQUIRED]
             .iter()
-            .any(|(start, end)| parse_range(start, end).is_none())
+            .zip(self.missing)
+            .any(|((start, end), missing)| !missing && parse_range(start, end).is_none())
     }
     /// Validate and store the edited ranges; returns whether they were saved.
     pub fn save_ranges(&mut self) -> bool {

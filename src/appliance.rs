@@ -155,6 +155,8 @@ pub struct Appliance {
     pub(crate) remote_analysis: Option<serde_json::Value>,
     pub(crate) remote_analysis_loaded: bool,
     remote_move: Option<Result<remote::MoveReview, String>>,
+    /// Open network assignment: one interface id per network, empty = not present.
+    network_choice: Option<[String; VLANS.len()]>,
 }
 impl Default for Appliance {
     fn default() -> Self {
@@ -209,6 +211,7 @@ impl Default for Appliance {
             remote_analysis: None,
             remote_analysis_loaded: false,
             remote_move: None,
+            network_choice: None,
         }
     }
 }
@@ -228,11 +231,102 @@ impl Appliance {
         let jitter = u64::from(uuid::Uuid::new_v4().as_bytes()[0]) * 300 / 255;
         self.lease_delay = Duration::from_millis(seconds * (850 + jitter));
     }
+    pub fn available(&self) -> [bool; VLANS.len()] {
+        self.session.as_ref().map_or([true; VLANS.len()], Backend::available)
+    }
+    /// Notice and dialog for networks that were not recognised on the router (direct mode; with
+    /// IServ the assignment is made in its web interface).
+    fn network_notice(&mut self, ui: &mut Ui) {
+        let Some(Backend::Direct(session)) = self.session.clone() else {
+            return;
+        };
+        if self.snapshot.is_none() || self.pools.demo {
+            return;
+        }
+        let networks = session.networks();
+        let labels = |list: &[usize]| list.iter().map(|&i| VLANS[i].label).collect::<Vec<_>>().join(", ");
+        let missing: Vec<_> = (0..VLANS.len())
+            .filter(|i| networks.ifaces[*i].is_none() && !networks.ambiguous.contains(i))
+            .collect();
+        let notice = if !networks.confirmed {
+            Some((style::WARNING, tr("The networks were not recognised on the TFK Router. Changes are blocked until the assignment is confirmed.").to_owned()))
+        } else if !networks.ambiguous.is_empty() {
+            Some((style::WARNING, trf("Several interfaces match: {}. Please choose the right one.", &[&labels(&networks.ambiguous)])))
+        } else if !missing.is_empty() {
+            Some((style::MUTED, trf("Not found on the TFK Router: {}", &[&labels(&missing)])))
+        } else {
+            None
+        };
+        if let Some((color, text)) = notice {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(color, text);
+                if ui.button(tr("Assign networks…")).clicked() {
+                    self.network_choice = Some(networks.ifaces.clone().map(Option::unwrap_or_default));
+                }
+            });
+        }
+        let Some(mut choice) = self.network_choice.take() else {
+            return;
+        };
+        let (mut save, mut open) = (None, true);
+        egui::Window::new(tr("Assign networks"))
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                ui.label(tr("Which interface of the TFK Router carries which network?"));
+                for (i, vlan) in VLANS.iter().enumerate() {
+                    let text = |id: &str| {
+                        if id.is_empty() {
+                            return tr("Not present").to_owned();
+                        }
+                        let known = networks.interfaces.iter().find(|f| f.iface == id);
+                        known.map_or_else(|| id.to_owned(), crate::networks::Interface::label)
+                    };
+                    egui::ComboBox::new(("network", i), vlan.label)
+                        .width(320.0)
+                        .selected_text(text(&choice[i]))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut choice[i], String::new(), tr("Not present"));
+                            for interface in &networks.interfaces {
+                                ui.selectable_value(&mut choice[i], interface.iface.clone(), interface.label());
+                            }
+                        });
+                }
+                let used: Vec<_> = choice.iter().filter(|c| !c.is_empty()).collect();
+                let distinct = used.iter().collect::<std::collections::HashSet<_>>().len() == used.len();
+                if !distinct {
+                    ui.colored_label(style::DANGER, tr("Each interface can only carry one network."));
+                }
+                ui.horizontal(|ui| {
+                    let ready = distinct && !used.is_empty();
+                    if ui.add_enabled(ready, style::primary_button(tr("Confirm assignment"))).clicked() {
+                        save = Some(Some(choice.clone().map(|c| (!c.is_empty()).then_some(c))));
+                    }
+                    if ui.button(tr("Detect automatically")).clicked() {
+                        save = Some(None);
+                    }
+                });
+            });
+        match save {
+            Some(choice) => {
+                if let Err(e) = session.choose_networks(choice) {
+                    self.message = e;
+                } else if self.pending.is_none() {
+                    self.refresh_all(ui.ctx().clone(), Backend::Direct(session));
+                }
+            }
+            None if open => self.network_choice = Some(choice),
+            None => {}
+        }
+    }
     pub fn connection_status(&self) -> &str {
         &self.message
     }
     pub fn tick(&mut self, ctx: &egui::Context, reviewing: bool, analysis: bool) {
         self.sync_remote_shared();
+        self.pools.missing = self.available().map(|a| !a);
         if !(self.auto_refresh || analysis)
             || reviewing
             || self.pending.is_some()
@@ -2326,9 +2420,11 @@ impl Appliance {
                 self.remote_pool_action(ui.ctx().clone(), action);
             }
         }
+        self.network_notice(ui);
+        let available = self.available();
         if let Some(snapshot) = &self.snapshot {
             ui.horizontal_wrapped(|ui| {
-                for (i, vlan) in VLANS.iter().enumerate() {
+                for (i, vlan) in VLANS.iter().enumerate().filter(|&(i, _)| available[i]) {
                     let label = vlan.label;
                     let file = if i == 0 {
                         "export_static.csv".into()
@@ -2374,7 +2470,7 @@ impl Appliance {
         style::section(ui, tr("Dynamic leases"));
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.filter, 0, tr("All interfaces"));
-            for (i, vlan) in VLANS.iter().enumerate() {
+            for (i, vlan) in VLANS.iter().enumerate().filter(|&(i, _)| available[i]) {
                 ui.selectable_value(&mut self.filter, i + 1, vlan.label);
             }
         });

@@ -1,0 +1,305 @@
+[
+ {
+  "name": "identifiers differ per school",
+  "rows": [
+   {
+    "identifier": "wan",
+    "description": "WAN",
+    "enabled": true
+   },
+   {
+    "identifier": "opt2",
+    "description": "Grün",
+    "enabled": true
+   },
+   {
+    "identifier": "opt7",
+    "description": "BYOD",
+    "enabled": true
+   },
+   {
+    "identifier": "opt3",
+    "description": "Peripherie",
+    "enabled": true
+   }
+  ],
+  "expect": [
+   "opt2",
+   "opt7",
+   "opt3"
+  ],
+  "ambiguous": []
+ },
+ {
+  "name": "router spelling",
+  "rows": [
+   {
+    "identifier": "lan",
+    "description": "Gruen",
+    "enabled": true
+   },
+   {
+    "identifier": "opt4",
+    "description": "WLANBYOD",
+    "enabled": true
+   },
+   {
+    "identifier": "opt10",
+    "description": "PERIPHERIE",
+    "enabled": true
+   }
+  ],
+  "expect": [
+   "lan",
+   "opt4",
+   "opt10"
+  ],
+  "ambiguous": []
+ },
+ {
+  "name": "decomposed umlaut and spaces",
+  "rows": [
+   {
+    "identifier": "opt1",
+    "description": " Grünes  Netz ",
+    "enabled": true
+   },
+   {
+    "identifier": "opt5",
+    "description": "WLAN BYOD",
+    "enabled": true
+   }
+  ],
+  "expect": [
+   "opt1",
+   "opt5",
+   null
+  ],
+  "ambiguous": []
+ },
+ {
+  "name": "unnamed lan is the green network",
+  "rows": [
+   {
+    "identifier": "lan",
+    "description": "LAN",
+    "enabled": true
+   },
+   {
+    "identifier": "opt4",
+    "description": "BYOD",
+    "enabled": true
+   }
+  ],
+  "expect": [
+   "lan",
+   "opt4",
+   null
+  ],
+  "ambiguous": []
+ },
+ {
+  "name": "a named green network wins over lan",
+  "rows": [
+   {
+    "identifier": "lan",
+    "description": "LAN",
+    "enabled": true
+   },
+   {
+    "identifier": "opt9",
+    "description": "Grün",
+    "enabled": true
+   }
+  ],
+  "expect": [
+   "opt9",
+   null,
+   null
+  ],
+  "ambiguous": []
+ },
+ {
+  "name": "exact name wins over a longer one",
+  "rows": [
+   {
+    "identifier": "opt4",
+    "description": "BYOD",
+    "enabled": true
+   },
+   {
+    "identifier": "opt6",
+    "description": "BYOD Gast",
+    "enabled": true
+   }
+  ],
+  "expect": [
+   null,
+   "opt4",
+   null
+  ],
+  "ambiguous": []
+ },
+ {
+  "name": "two equal names need a decision",
+  "rows": [
+   {
+    "identifier": "lan",
+    "description": "Grün",
+    "enabled": true
+   },
+   {
+    "identifier": "opt4",
+    "description": "BYOD",
+    "enabled": true
+   },
+   {
+    "identifier": "opt6",
+    "description": "WLAN-BYOD",
+    "enabled": true
+   }
+  ],
+  "expect": [
+   "lan",
+   null,
+   null
+  ],
+  "ambiguous": [
+   1
+  ]
+ },
+ {
+  "name": "disabled and unassigned interfaces are ignored",
+  "rows": [
+   {
+    "identifier": "",
+    "description": "BYOD"
+   },
+   {
+    "identifier": "opt4",
+    "description": "BYOD",
+    "enabled": false
+   },
+   {
+    "identifier": "opt8",
+    "description": "BYOD Schüler",
+    "enabled": true
+   }
+  ],
+  "expect": [
+   null,
+   "opt8",
+   null
+  ],
+  "ambiguous": []
+ },
+ {
+  "name": "names only appear in the dynamic leases",
+  "rows": [
+   {
+    "identifier": "opt2",
+    "routes": [
+     "10.6.168.0/24",
+     "10.6.169.0/24"
+    ]
+   },
+   {
+    "identifier": "opt7",
+    "ipv4": [
+     {
+      "ipaddr": "10.7.112.1/22"
+     }
+    ]
+   },
+   {
+    "identifier": "opt3",
+    "routes": [
+     "10.8.0.0/24"
+    ]
+   }
+  ],
+  "dynamic": [
+   {
+    "iface": "Gruen",
+    "ip": "10.6.169.20"
+   },
+   {
+    "iface": "WLANBYOD",
+    "ip": "10.7.113.9"
+   },
+   {
+    "iface": "WLANBYOD",
+    "ip": "10.7.112.8"
+   }
+  ],
+  "expect": [
+   "opt2",
+   "opt7",
+   null
+  ],
+  "ambiguous": []
+ },
+ {
+  "name": "the lease API names its buckets",
+  "rows": [],
+  "static": {
+   "wan": {
+    "name": "WAN",
+    "leases": {}
+   },
+   "opt2": {
+    "name": "Gruen",
+    "leases": {}
+   },
+   "opt9": {
+    "name": "WLANBYOD",
+    "leases": {
+     "0": {
+      "hostname": "a",
+      "ip": "10.7.0.1",
+      "mac": "00:11:22:33:44:55"
+     }
+    }
+   },
+   "opt1": {
+    "name": "Peripherie",
+    "leases": []
+   }
+  },
+  "expect": [
+   "opt2",
+   "opt9",
+   "opt1"
+  ],
+  "ambiguous": []
+ },
+ {
+  "name": "the lease API wins over the interface list",
+  "rows": [
+   {
+    "identifier": "lan",
+    "description": "Alt"
+   },
+   {
+    "identifier": "opt4",
+    "description": "Alt2"
+   }
+  ],
+  "static": {
+   "lan": {
+    "name": "Gruen",
+    "leases": {}
+   },
+   "opt4": {
+    "name": "WLANBYOD",
+    "leases": {}
+   }
+  },
+  "expect": [
+   "lan",
+   "opt4",
+   null
+  ],
+  "ambiguous": []
+ }
+]

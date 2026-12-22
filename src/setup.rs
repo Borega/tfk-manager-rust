@@ -59,7 +59,7 @@ impl Setup {
         self.notes.clear();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let found = VLANS.iter().map(|v| session.dhcp_range(v.iface)).collect();
+            let found = (0..VLANS.len()).map(|i| session.dhcp_range(i)).collect();
             let _ = tx.send(found);
             ctx.request_repaint();
         });

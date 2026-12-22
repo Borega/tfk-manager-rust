@@ -16,7 +16,7 @@
 
 ---
 
-TFK Manager zeigt, welche Geräte im Schulnetz welche Adresse haben, gleicht Inventarlisten mit dem TFK Router ab und **belegt mit Zahlen, wenn ein Adressbereich voll ist**. Die App läuft direkt gegen die TFK Router oder aus der Ferne über eine IServ-Instanz mit installiertem TFK-Manager-Paket (Remote-API 1.1, Produkt `iserv-tfk-manager`).
+TFK Manager zeigt, welche Geräte im Schulnetz welche Adresse haben, gleicht Inventarlisten mit dem TFK Router ab und **belegt mit Zahlen, wenn ein Adressbereich voll ist**. Die App arbeitet direkt mit dem TFK Router oder aus der Ferne über eine IServ-Instanz mit installiertem TFK-Manager-Paket (Remote-API 1.1, Produkt `iserv-tfk-manager`).
 
 ## Inhalt
 
@@ -61,10 +61,14 @@ Beim ersten Start öffnet sich der Einrichtungsassistent. Er erscheint so lange,
 
 1. **Sprache** wählen.
 2. **Verbinden** – entweder **Direkt zum TFK Router** mit TFK-Router-Adresse (Port 81, falls nicht angegeben) und dem Konto der OPNsense-Weboberfläche (selbstsignierte Zertifikate lassen sich nach Prüfung des Fingerabdrucks dauerhaft vertrauen) oder **IServ (Remote)** mit IServ-Adresse, Gerätename und Gerätekopplung (siehe unten).
-3. **Adressbereiche** – erste und letzte Adresse des DHCP-Bereichs je Netz. **Von des TFK Routers erkennen** liest die Bereiche aus OPNsense (Dienste → DHCPv4) bzw. im Remote-Betrieb über IServ (`pools/detect`); die Werte vor dem Speichern bitte kurz vergleichen. Im Remote-Betrieb werden die Bereiche auf dem IServ gespeichert.
+3. **Adressbereiche** – erste und letzte Adresse des DHCP-Bereichs je Netz. **Vom TFK Router erkennen** liest die Bereiche aus OPNsense (Dienste → DHCPv4) bzw. im Remote-Betrieb über IServ (`pools/detect`); die Werte vor dem Speichern bitte kurz vergleichen. Im Remote-Betrieb werden die Bereiche auf dem IServ gespeichert.
 4. **Fertig** – optional die automatische Aktualisierung einschalten.
 
 Über **Einstellungen → Einrichtungsassistent erneut starten** lässt sich alles später ändern.
+
+### Netze
+
+Grünes Netz, BYOD und Peripherie heißen auf jedem TFK Router gleich, liegen aber je nach Schule auf unterschiedlichen Schnittstellen. Die App erkennt sie nach der Anmeldung am Namen; einzustellen ist nichts. Fehlende Netze werden ausgeblendet. Ist die Zuordnung unklar, fragt die App unter **Aktuelle Leases** mit **Netze zuordnen…** nach; bis dahin sind Änderungen gesperrt. Im Remote-Betrieb erkennt IServ die Netze.
 
 ## IServ-Remote-Betrieb
 
@@ -114,7 +118,7 @@ Die Inventarliste der Schule (CSV mit den Spalten *Name*, *MAC*, *IP*, getrennt 
 
 ## Sicherheit und Datenschutz
 
-- **Keine Cloud.** Die App spricht nur mit Ihrer TFK Router bzw. Ihrer IServ-Instanz und zur Update-Prüfung mit GitHub. Remote-Tokens gehen ausschließlich über HTTPS an die konfigurierte IServ-Instanz.
+- **Keine Cloud.** Die App spricht nur mit Ihrem TFK Router bzw. Ihrer IServ-Instanz und zur Update-Prüfung mit GitHub. Remote-Tokens gehen ausschließlich über HTTPS an die konfigurierte IServ-Instanz.
 - **Passwörter** liegen im Direktbetrieb im Anmeldeinformationsspeicher von Windows bzw. im macOS-Schlüsselbund, nie in Klartextdateien. Im Remote-Betrieb werden OPNsense-Zugangsdaten verschlüsselt auf dem IServ pro Konto gespeichert; das Passwort bleibt nur im Speicher der App.
 - **Gerätetoken** liegen ausschließlich im OS-Schlüsselbund; Kopplungscode, PKCE-Verifier und Tokens werden nicht protokolliert. Der Pairing-Callback nutzt einen kurzlebigen Loopback-Listener auf `127.0.0.1`.
 - **Zertifikate (direkt):** Systemvertrauen als Standard; selbstsignierte Zertifikate werden genau einmal bestätigt und danach fest hinterlegt. Ändert sich das Zertifikat, fragt die App erneut.
@@ -134,8 +138,8 @@ $env:TFK_DEMO = "1"; cargo run --release --locked                 # Demo mit Bei
 - **Demo-Modus:** `TFK_DEMO=1` startet mit erfundenen Schuldaten, ohne Anmeldung und ohne Dateien zu schreiben (`TFK_DEMO=setup` öffnet den Assistenten). Die Bildschirmfotos in diesem README stammen daraus.
 - **Übersetzungen** stehen in `src/de.txt` (`Englisch<TAB>Deutsch`). Ein Test schlägt fehl, wenn ein Text ohne deutsche Übersetzung ist.
 - **IServ-Remote-Vertrag:** `REMOTE_API.md` und `API.md` (Remote-API 1.1, Produkt `iserv-tfk-manager`). Die Desktop-App nutzt die Loopback-Kopplung (`redirect_uri=http://127.0.0.1:<Port>/pair`), PKCE S256 und Bearer-Tokens mit einmaligem Refresh bei `token_expired`.
-- **Releases:** Ein Tag `vX.Y.Z` passend zur Version in `Cargo.toml` baut Windows- und macOS-Installer und legt ein Release-Entwurf an.
-- Die ursprüngliche Tauri/Python-Version bleibt unter [Borega/tfk-manager](https://github.com/Borega/tfk-manager).
+- **Releases:** Ein Tag `vX.Y.Z` passend zur Version in `Cargo.toml` baut Windows- und macOS-Installer und veröffentlicht sie sofort als aktuelles Release; installierte Apps bieten das Update danach an.
+- Die ursprüngliche Tauri/Python-Version unter [Borega/tfk-manager](https://github.com/Borega/tfk-manager) wird nicht mehr gepflegt.
 
 Technische Details (englisch): [README.en.md](README.en.md)
 

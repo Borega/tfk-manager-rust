@@ -477,7 +477,12 @@ impl Workspace {
             ui.label(RichText::new(appliance.connection_status()).color(MUTED));
         }
         ui.horizontal(|ui| {
-            for (i, vlan) in VLANS.iter().enumerate() {
+            let available = appliance.available();
+            if !available[self.network] {
+                self.network = available.iter().position(|&a| a).unwrap_or(0);
+                self.refresh();
+            }
+            for (i, vlan) in VLANS.iter().enumerate().filter(|&(i, _)| available[i]) {
                 if ui.selectable_label(self.network == i, vlan.label).clicked() && self.network != i
                 {
                     self.network = i;

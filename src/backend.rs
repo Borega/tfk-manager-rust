@@ -22,6 +22,13 @@ impl Backend {
             Self::Direct(_) => None,
         }
     }
+    /// Which networks this school's router has, in the order of `VLANS`.
+    pub fn available(&self) -> [bool; crate::opnsense::VLANS.len()] {
+        match self {
+            Self::Direct(s) => s.networks().ifaces.map(|i| i.is_some()),
+            Self::Remote(r) => r.available(),
+        }
+    }
     pub fn writable(&self) -> bool {
         match self {
             Self::Direct(_) => true,
