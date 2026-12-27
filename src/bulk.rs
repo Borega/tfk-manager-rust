@@ -435,6 +435,20 @@ pub struct RemoteChoice {
 impl RemoteChoice {
     pub fn description(&self) -> String {
         match self.verb.as_str() {
+            "iserv_add" => trf(
+                "Create in IServ {} · {} · {}",
+                &[&self.lease.label(), &self.lease.ip, &self.lease.mac],
+            ),
+            "iserv_update" => match &self.old {
+                Some(old) => trf(
+                    "Update in IServ {} {} {} → {} {} {}",
+                    &[&old.label(), &old.ip, &old.mac, &self.lease.label(), &self.lease.ip, &self.lease.mac],
+                ),
+                None => trf(
+                    "Update in IServ {} {} {}",
+                    &[&self.lease.label(), &self.lease.ip, &self.lease.mac],
+                ),
+            },
             "add" => format!(
                 "{} {} · {} · {}",
                 tr("Add"),
@@ -501,8 +515,8 @@ impl RemoteReview {
         let mut choices = Vec::new();
         for row in rows {
             let verb = row["verb"].as_str().unwrap_or("");
-            if !matches!(verb, "add" | "update" | "delete") {
-                continue; // iserv_add is never offered remotely
+            if !matches!(verb, "add" | "update" | "delete" | "iserv_add" | "iserv_update") {
+                continue;
             }
             let id = row["id"]
                 .as_i64()
@@ -548,6 +562,37 @@ impl RemoteReview {
     fn selected_ids(&self) -> Vec<i64> {
         self.choices.iter().filter(|c| c.selected).map(|c| c.id).collect()
     }
+    /// A TFK update and an IServ update of the same device are opposite directions.
+    fn partner(&self, index: usize) -> Option<usize> {
+        let tfk_mac = |c: &RemoteChoice| match c.verb.as_str() {
+            "update" => c.old.as_ref().map(|old| old.mac.to_lowercase()),
+            "iserv_update" => Some(c.lease.mac.to_lowercase()),
+            _ => None,
+        };
+        let mac = tfk_mac(&self.choices[index])?;
+        let verb = &self.choices[index].verb;
+        self.choices
+            .iter()
+            .position(|c| c.verb != *verb && tfk_mac(c).as_ref() == Some(&mac))
+    }
+    fn select(&mut self, index: usize, selected: bool) {
+        self.choices[index].selected = selected;
+        if selected && let Some(other) = self.partner(index) {
+            self.choices[other].selected = false;
+        }
+    }
+    /// Choice indices in display order: an IServ update sits right under its TFK update.
+    fn rows(&self) -> Vec<(usize, bool)> {
+        let mut rows = Vec::new();
+        for (i, c) in self.choices.iter().enumerate() {
+            match (c.verb.as_str(), self.partner(i)) {
+                ("iserv_update", Some(_)) => {}
+                ("update", Some(other)) => rows.extend([(i, false), (other, true)]),
+                _ => rows.push((i, false)),
+            }
+        }
+        rows
+    }
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -571,13 +616,18 @@ impl RemoteReview {
                     );
                 }
                 ui.horizontal_wrapped(|ui| {
-                    for verb in ["add", "update", "delete"] {
+                    for verb in ["add", "update", "delete", "iserv_add", "iserv_update"] {
+                        if verb.starts_with("iserv_") && !self.choices.iter().any(|c| c.verb == verb) {
+                            continue;
+                        }
                         let group = |c: &&RemoteChoice| c.verb == verb && c.blockers.is_empty();
                         let count = self.choices.iter().filter(group).count();
                         let all = count > 0 && self.choices.iter().filter(group).all(|c| c.selected);
                         let label = match verb {
                             "add" => tr("Add"),
                             "update" => tr("Update"),
+                            "iserv_add" => tr("Create in IServ"),
+                            "iserv_update" => tr("Update in IServ"),
                             _ => tr("Delete"),
                         };
                         let action = if all { "Clear: {}" } else { "Select all: {}" };
@@ -585,9 +635,9 @@ impl RemoteReview {
                             .add_enabled(count > 0, egui::Button::new(trf(action, &[&label])))
                             .clicked()
                         {
-                            for choice in &mut self.choices {
-                                if choice.verb == verb && choice.blockers.is_empty() {
-                                    choice.selected = !all;
+                            for i in 0..self.choices.len() {
+                                if self.choices[i].verb == verb && self.choices[i].blockers.is_empty() {
+                                    self.select(i, !all);
                                 }
                             }
                             self.confirmed = false;
@@ -598,23 +648,36 @@ impl RemoteReview {
                 ui.label(
                     egui::RichText::new(trf(
                         "{} · {} planned changes",
-                        &[&self.label, &(self.adds + self.updates + self.deletes)],
+                        &[
+                            &self.label,
+                            &(self.adds
+                                + self.updates
+                                + self.deletes
+                                + self.choices.iter().filter(|c| c.verb.starts_with("iserv_")).count() as u64),
+                        ],
                     ))
                     .color(crate::style::MUTED),
                 );
                 egui::ScrollArea::vertical()
                     .max_height(280.0)
                     .show(ui, |ui| {
-                        for choice in &mut self.choices {
-                            let description = choice.description();
-                            if ui
-                                .checkbox(&mut choice.selected, description)
-                                .changed()
-                            {
+                        for (i, nested) in self.rows() {
+                            let description = self.choices[i].description();
+                            let mut selected = self.choices[i].selected;
+                            let changed = ui
+                                .horizontal(|ui| {
+                                    if nested {
+                                        ui.add_space(24.0);
+                                    }
+                                    ui.checkbox(&mut selected, description).changed()
+                                })
+                                .inner;
+                            if changed {
+                                self.select(i, selected);
                                 self.confirmed = false;
                                 self.message.clear();
                             }
-                            for row in &choice.blockers {
+                            for row in &self.choices[i].blockers {
                                 ui.colored_label(
                                     crate::style::DANGER,
                                     trf(
@@ -684,6 +747,21 @@ mod tests {
             ip: [10, 0, 1, n].into(),
             mac: format!("02:00:00:00:00:{n:02X}"),
         }
+    }
+    #[test]
+    fn remote_iserv_choice_is_nested_and_exclusive() {
+        let row = |ip: &str| serde_json::json!({"name": "pc", "ip": ip, "mac": "02:00:00:00:00:01"});
+        let response = serde_json::json!({"choices": [
+            {"id": 0, "verb": "update", "lease": row("10.0.1.2"), "old": row("10.0.1.1"), "selected": true},
+            {"id": 1, "verb": "add", "lease": row("10.0.1.9")},
+            {"id": 2, "verb": "iserv_update", "lease": row("10.0.1.1"), "old": row("10.0.1.2"), "selected": false},
+        ]});
+        let mut review = RemoteReview::from_prepare(1, "x", &response).unwrap();
+        assert_eq!(review.rows(), [(0, false), (2, true), (1, false)]);
+        review.select(2, true);
+        assert_eq!(review.selected_ids(), [1, 2]);
+        review.select(0, true);
+        assert_eq!(review.selected_ids(), [0, 1]);
     }
     fn review() -> (Review, Vec<Lease>) {
         let first = lease(1);

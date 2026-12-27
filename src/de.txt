@@ -593,3 +593,8 @@ Optional name shown in IServ under Devices; leave empty to use Gerät.	Optionale
 Installer is not signed by a trusted Developer ID Installer certificate.	Der Installer ist nicht mit einem vertrauenswürdigen Developer-ID-Installer-Zertifikat signiert.
 Installer is not notarized.	Der Installer ist nicht notarisiert.
 Platform installer signature verification is not supported on this system.	Die Signaturprüfung des Installers wird auf diesem System nicht unterstützt.
+Create in IServ {} · {} · {}	In IServ anlegen {} · {} · {}
+Update in IServ {} {} {} → {} {} {}	In IServ aktualisieren {} {} {} → {} {} {}
+Update in IServ {} {} {}	In IServ aktualisieren {} {} {}
+Create in IServ	In IServ anlegen
+Update in IServ	In IServ aktualisieren
